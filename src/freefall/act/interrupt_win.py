@@ -118,10 +118,17 @@ def run_hook(monitor, *, api=None) -> None:
         if n_code >= 0:
             try:
                 struct = lparam if isinstance(lparam, KBDLLHOOKSTRUCT) else KBDLLHOOKSTRUCT.from_address(int(lparam))
-                parsed = key_event(int(wparam), struct)
+                wp = int(wparam)
+                tagged = int(struct.dwExtraInfo) == OUR_TAG
+                parsed = key_event(wp, struct)
                 if parsed:
-                    kind, keycode, tagged = parsed
-                    monitor.handle(kind, keycode, tagged)
+                    kind, keycode, is_tagged = parsed
+                    monitor.handle(kind, keycode, is_tagged)
+                if not tagged and hasattr(monitor, "handle_raw") and getattr(monitor, "on_raw_event", None) is not None:
+                    if wp in (WM_KEYDOWN, WM_SYSKEYDOWN):
+                        monitor.handle_raw({"kind": "key_down", "vk": int(struct.vkCode)})
+                    elif wp in (WM_KEYUP, WM_SYSKEYUP):
+                        monitor.handle_raw({"kind": "key_up", "vk": int(struct.vkCode)})
             except Exception:
                 pass
         return user32.CallNextHookEx(None, n_code, wparam, lparam)
@@ -130,10 +137,20 @@ def run_hook(monitor, *, api=None) -> None:
         if n_code >= 0:
             try:
                 struct = lparam if isinstance(lparam, MSLLHOOKSTRUCT) else MSLLHOOKSTRUCT.from_address(int(lparam))
-                parsed = mouse_event(int(wparam), struct)
+                wp = int(wparam)
+                parsed = mouse_event(wp, struct)
                 if parsed:
                     kind, tagged = parsed
                     monitor.handle(kind, None, tagged)
+                    if not tagged and hasattr(monitor, "handle_raw") and getattr(monitor, "on_raw_event", None) is not None:
+                        if wp == WM_LBUTTONDOWN:
+                            monitor.handle_raw({"kind": "left_down", "x": int(struct.pt.x), "y": int(struct.pt.y)})
+                        elif wp == WM_RBUTTONDOWN:
+                            monitor.handle_raw({"kind": "right_down", "x": int(struct.pt.x), "y": int(struct.pt.y)})
+                        elif wp == WM_MOUSEWHEEL:
+                            raw_delta = (int(struct.mouseData) >> 16) & 0xFFFF
+                            signed = raw_delta - 0x10000 if raw_delta >= 0x8000 else raw_delta
+                            monitor.handle_raw({"kind": "scroll", "delta": signed})
             except Exception:
                 pass
         return user32.CallNextHookEx(None, n_code, wparam, lparam)

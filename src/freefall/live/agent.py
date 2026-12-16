@@ -253,6 +253,11 @@ class LiveAgent:
                 active_app = self.s._current_app_name() if hasattr(self.s, "_current_app_name") else ""
                 for mh in get_memory_hub(self.s.cfg.data_dir).prompt_hints([active_app] if active_app else []):
                     prompt = prompt + "\n\n" + mh
+                from ..browser_cdp import read_clean_browser_snapshot
+
+                dom_snap = await read_clean_browser_snapshot(timeout_s=0.35)
+                if dom_snap is not None:
+                    prompt = prompt + "\n\n" + dom_snap.prompt_summary()
             except Exception:
                 pass
         custom = getattr(self.s, "custom_instructions", "")

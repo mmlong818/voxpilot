@@ -59,6 +59,7 @@ interface SkydiveSettingsProps {
   canSaveLastRoutine: boolean;
   lastRoutineTitle: string;
   memorySnapshot: MemorySnapshot | null;
+  demoRecording: boolean;
   onClose: () => void;
   onUpdatePreferences: (patch: Partial<SessionPreferences>) => void;
   onDockPositionChange: (pos: DockPosition) => void;
@@ -71,6 +72,8 @@ interface SkydiveSettingsProps {
   onDeleteRoutine: (name: string) => void;
   onRefreshMemory: () => void;
   onForgetMemory: (app?: string, clearAll?: boolean) => void;
+  onStartDemo: (name?: string) => void;
+  onStopDemo: (name?: string) => void;
   onClearTimeline: () => void;
   onResetMemory: () => void;
   onToggleTheme: () => void;
@@ -191,6 +194,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   canSaveLastRoutine,
   lastRoutineTitle,
   memorySnapshot,
+  demoRecording,
   onClose,
   onUpdatePreferences,
   onDockPositionChange,
@@ -203,6 +207,8 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   onDeleteRoutine,
   onRefreshMemory,
   onForgetMemory,
+  onStartDemo,
+  onStopDemo,
   onClearTimeline,
   onResetMemory,
   onToggleTheme,
@@ -408,15 +414,22 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
 
               <div className="sd-guide-card">
                 <div className="sd-guide-card-head">
-                  <strong>👆 指哪说哪（悬停识别）</strong>
-                  <span className="sd-key-pill is-saved">已自动开启</span>
+                  <strong>🎬 我做一遍你看（示范教它）</strong>
+                  <button
+                    type="button"
+                    className="sd-btn-ghost"
+                    disabled={connection !== "connected"}
+                    onClick={() => (demoRecording ? onStopDemo() : onStartDemo())}
+                  >
+                    {demoRecording ? "完成保存" : "开始示范"}
+                  </button>
                 </div>
-                <p>把鼠标停在任意按钮或段落上，直接说「点这里」或「翻译这段」就能懂。</p>
+                <p>陌生软件自己做一遍，AI 自动记住按钮和快捷键并存为快捷剧本（绝不记密码）。</p>
               </div>
 
               <div className="sd-guide-card">
                 <div className="sd-guide-card-head">
-                  <strong>🛡️ AI 干净浏览器分身</strong>
+                  <strong>🛡️ 干净浏览器（直连网页）</strong>
                   <button
                     type="button"
                     className="sd-btn-ghost"
@@ -426,7 +439,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                     {launchingBrowser ? "启动中…" : "一键启动"}
                   </button>
                 </div>
-                <p>零个人密码、零主号 Cookie 的独立浏览器，打开后自动锁在里面防越界。</p>
+                <p>零个人密码/Cookie，支持直读网页文字与按钮，也可直接说「按类型整理下载文件夹」。</p>
               </div>
             </div>
             {sandboxMsg && <div className="sd-hint">{sandboxMsg}</div>}
@@ -759,11 +772,25 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             </div>
           </div>
 
-          {/* Group 4: Local Routines */}
+          {/* Group 4: Local Routines & Watch-Me-Do */}
           <div className="sd-row-col sd-row-divider">
             <div className="sd-row-head">
               <strong>常用快捷剧本（0 费用本地回放）</strong>
-              <span className="sd-muted">{routines.length} 个已保存</span>
+              <div className="sd-inline-group">
+                <button
+                  type="button"
+                  className={demoRecording ? "sd-btn-danger" : "sd-btn-ghost"}
+                  disabled={connection !== "connected"}
+                  onClick={() =>
+                    demoRecording
+                      ? onStopDemo(routineNameInput.trim() || undefined)
+                      : onStartDemo(routineNameInput.trim() || undefined)
+                  }
+                >
+                  {demoRecording ? "停止并保存示范" : "🎬 我做一遍你看"}
+                </button>
+                <span className="sd-muted">{routines.length} 个</span>
+              </div>
             </div>
             <div className="sd-hint">
               把跑通的常用步骤存下来，下次直接瞬间回放，不花模型额度。

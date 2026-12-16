@@ -51,6 +51,8 @@ pub fn validate_optional_browser_url(raw: Option<&str>) -> Result<Option<String>
 pub fn build_clean_browser_args(profile_dir: &Path, safe_url: Option<&str>) -> Vec<String> {
     let mut args = vec![
         format!("--user-data-dir={}", profile_dir.to_string_lossy()),
+        "--remote-debugging-port=9222".to_string(),
+        "--remote-debugging-address=127.0.0.1".to_string(),
         "--no-first-run".to_string(),
         "--no-default-browser-check".to_string(),
         "--new-window".to_string(),

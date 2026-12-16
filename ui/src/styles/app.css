@@ -289,6 +289,109 @@ html[data-transparent="true"] #root {
   background: currentColor;
 }
 
+/* Watch-Me-Do Live Demonstration Bar */
+.sd-demo-bar {
+  border-radius: 16px;
+  border: 1.5px solid rgba(220, 38, 38, 0.45);
+  background: var(--sd-surface);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--sd-shadow);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.sd-demo-bar-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sd-demo-pulse {
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background: var(--sd-err);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.22);
+  flex-shrink: 0;
+  animation: sd-demo-blink 1.1s ease-in-out infinite;
+}
+
+@keyframes sd-demo-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* Multi-Step Live Progress & Auto Self-Recovery Pill */
+.sd-progress-pill {
+  border-radius: 14px;
+  border: 1px solid var(--sd-border);
+  background: var(--sd-surface);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--sd-shadow);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.sd-progress-pill.is-recovering {
+  border-color: rgba(217, 119, 6, 0.55);
+  background: rgba(254, 243, 199, 0.92);
+  color: #78350f;
+}
+
+.sd-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sd-progress-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.sd-progress-meta {
+  font-family: var(--sd-mono);
+  font-size: 11px;
+  color: var(--sd-muted);
+  flex-shrink: 0;
+}
+
+.sd-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--sd-border-soft);
+  overflow: hidden;
+}
+
+.sd-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: #2563eb;
+  transition: width 220ms ease;
+}
+
+.sd-progress-pill.is-recovering .sd-progress-fill {
+  background: #d97706;
+}
+
 /* On-Screen Reply Bubble */
 .sd-reply-bubble {
   border-radius: 16px;

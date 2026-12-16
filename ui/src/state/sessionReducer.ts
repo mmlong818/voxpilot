@@ -3,12 +3,14 @@ import type {
   BrainEvent,
   ClockReportData,
   ConfirmRequestData,
+  DemoStateData,
   InkDrawData,
   MemorySnapshot,
   RoutineItem,
   SafetyOutcome,
   SessionMode,
   SessionPreferences,
+  TaskProgressData,
   TaskUpdatedData,
 } from "../protocol/types";
 
@@ -46,6 +48,8 @@ export interface SessionState {
   canSaveLastRoutine: boolean;
   lastRoutineTitle: string;
   memorySnapshot: MemorySnapshot | null;
+  demoState: DemoStateData | null;
+  taskProgress: TaskProgressData | null;
   pendingConfirm: ConfirmRequestData | null;
   inkShapes: TimedInkShape[];
   lastTarget: { x: number; y: number } | null;
@@ -101,6 +105,8 @@ export function createInitialState(
     canSaveLastRoutine: false,
     lastRoutineTitle: "",
     memorySnapshot: null,
+    demoState: null,
+    taskProgress: null,
     pendingConfirm: null,
     inkShapes: [],
     lastTarget: null,
@@ -121,6 +127,8 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         connectionDetail: action.detail ?? "",
         label: action.status === "disconnected" ? "Idle" : state.label,
         liveOn: action.status === "disconnected" ? false : state.liveOn,
+        demoState: action.status === "disconnected" ? null : state.demoState,
+        taskProgress: action.status === "disconnected" ? null : state.taskProgress,
         pendingConfirm: action.status === "disconnected" ? null : state.pendingConfirm,
         inkShapes: action.status === "disconnected" ? [] : state.inkShapes,
         lastTarget: action.status === "disconnected" ? null : state.lastTarget,
@@ -422,6 +430,18 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
           return {
             ...state,
             memorySnapshot: ev.data,
+          };
+
+        case "demo.state":
+          return {
+            ...state,
+            demoState: ev.data,
+          };
+
+        case "task.progress":
+          return {
+            ...state,
+            taskProgress: ev.data.status === "done" ? null : ev.data,
           };
 
         case "error":

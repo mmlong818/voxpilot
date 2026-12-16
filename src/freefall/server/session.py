@@ -119,6 +119,7 @@ class Session:
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         self.input_monitor = None
+        self.recorder = None
         self._loop = None
         self._task_started_mono = 0.0
         self._takeover_notified_at = 0.0
@@ -399,6 +400,63 @@ class Session:
         except Exception as exc:
             self.last_error = f"host capture unavailable: {type(exc).__name__}: {exc}"[:300]
 
+    def _ensure_recorder(self):
+        if self.recorder is not None:
+            return self.recorder
+        from ..recorder import DemoRecorder
+
+        def _map_coord(gx: int, gy: int) -> tuple[int, int] | None:
+            frame = self.ring.newest()
+            if frame is not None and frame.display is not None:
+                try:
+                    from ..capture.displays import Mapping
+
+                    pt = Mapping.for_frame(frame).to_shot(gx, gy)
+                    if pt is not None:
+                        return int(pt[0]), int(pt[1])
+                except Exception:
+                    pass
+            return gx, gy
+
+        def _inspect_control(gx: int, gy: int) -> dict | None:
+            if sys.platform != "win32":
+                return None
+            try:
+                from ..act.ax import element_at_point
+
+                el = element_at_point(gx, gy)
+                if el is not None:
+                    return {"role": getattr(el, "role", ""), "label": el.label()}
+            except Exception:
+                pass
+            return None
+
+        def _on_demo_change(st: dict) -> None:
+            self._schedule_host_coro(self.emit("demo.state", **st))
+
+        self.recorder = DemoRecorder(
+            app_resolver=self._current_app_name,
+            coord_mapper=_map_coord,
+            control_inspector=_inspect_control,
+            on_change=_on_demo_change,
+        )
+        return self.recorder
+
+    def _on_host_raw_input(self, payload: dict) -> None:
+        rec = self.recorder
+        if rec is None or not rec.active:
+            return
+        try:
+            rec.feed_event(
+                str(payload.get("kind") or ""),
+                vk=payload.get("vk"),
+                x=payload.get("x"),
+                y=payload.get("y"),
+                delta=int(payload.get("delta") or 0),
+            )
+        except Exception:
+            pass
+
     def _start_host_monitor(self):
         try:
             from ..act.interrupt import UserInputMonitor
@@ -408,6 +466,7 @@ class Session:
                 KillSwitch(),
                 on_user_input=self._on_host_user_input,
                 on_kill=self._on_host_kill,
+                on_raw_event=self._on_host_raw_input,
             )
             mon.start()
             if mon.error:
@@ -700,6 +759,37 @@ class Session:
                     clear_all=bool(d.get("all")),
                 )
                 await self.publish_memory()
+            case "demo.start":
+                rec = self._ensure_recorder()
+                st = rec.start(name=str(d.get("name") or ""))
+                await self.emit("demo.state", **st)
+                await self.emit(
+                    "say",
+                    text="已开始「我做一遍你看」示范录制：你现在正常操作目标软件，完成后点悬浮条上的「完成保存」即可（打字内容和密码绝不记录）。",
+                )
+            case "demo.stop":
+                rec = self._ensure_recorder()
+                st = rec.stop_and_commit(
+                    data_dir=self.cfg.data_dir,
+                    name=str(d.get("name") or ""),
+                    save_routine=bool(d.get("save_routine", True)),
+                )
+                await self.emit("demo.state", **st)
+                await self.publish_routines()
+                await self.publish_memory()
+                if st["steps_count"] > 0:
+                    saved_note = f"，并存为快捷剧本「{st['saved_routine']}」" if st.get("saved_routine") else ""
+                    await self.emit(
+                        "say",
+                        text=f"✓ 已学会你的示范操作（共 {st['steps_count']} 步，已写入应用经验记忆{saved_note}）。",
+                    )
+                else:
+                    await self.emit("say", text="已结束示范录制（未捕捉到软件操作步骤）。")
+            case "demo.cancel":
+                rec = self._ensure_recorder()
+                st = rec.cancel()
+                await self.emit("demo.state", **st)
+                await self.emit("say", text="已取消本次示范录制。")
             case _:
                 raise ValueError("unknown event")
 
@@ -788,6 +878,9 @@ class Session:
             if (self.target_app or (self.host_exec and self.elements.latest is not None)) and not self.local
             else None
         )
+        def _emit_task_progress(prog: dict) -> None:
+            self._schedule_host_coro(self.emit("task.progress", **prog))
+
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, provider_cfg),
             decider=decision,
@@ -800,6 +893,7 @@ class Session:
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=use_elements,
             telemetry=self.telemetry,
+            on_progress=_emit_task_progress if planning else None,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
@@ -853,6 +947,15 @@ class Session:
                 b.hints.append(mh)
         except Exception:
             pass
+        if user_text and self.host_exec:
+            try:
+                from ..file_tools import build_file_context_hint
+
+                file_hint = build_file_context_hint(user_text)
+                if file_hint:
+                    b.hints.append(file_hint)
+            except Exception:
+                pass
         if self.custom_instructions:
             b.hints.append("User custom instructions (standing preferences): " + self.custom_instructions)
         if self.allowed_app:
@@ -921,6 +1024,27 @@ class Session:
             if self.host_exec:
                 await self.emit("say", text="已立即停止当前操作。")
             return None
+        if cleaned_stop in {"开始示范", "我做一遍你看", "示范录制", "start demo", "watch me do"}:
+            rec = self._ensure_recorder()
+            st = rec.start()
+            await self.emit("demo.state", **st)
+            await self.emit("say", text="已开始示范录制：请你正常操作一遍，完成后说「结束示范」或点悬浮条「完成保存」。")
+            return None
+        if cleaned_stop in {"结束示范", "保存示范", "完成示范", "stop demo", "save demo"}:
+            rec = self._ensure_recorder()
+            st = rec.stop_and_commit(data_dir=self.cfg.data_dir, save_routine=True)
+            await self.emit("demo.state", **st)
+            await self.publish_routines()
+            await self.publish_memory()
+            await self.emit(
+                "say",
+                text=(
+                    f"✓ 已保存你的示范操作（共 {st['steps_count']} 步，已写入记忆与快捷剧本）。"
+                    if st["steps_count"] > 0
+                    else "已结束示范录制（未捕捉到操作步骤）。"
+                ),
+            )
+            return None
         if cleaned_stop in {"刷新电脑记忆", "更新电脑记忆", "刷新电脑目录", "更新电脑目录", "refresh memory", "refresh pc memory"}:
             from ..memory import get_memory_hub
 
@@ -935,6 +1059,42 @@ class Session:
                 ),
             )
             return None
+        # Direct safe folder-organize lane (non-destructive subfolder sorting, always gated by confirmation!)
+        if self.host_exec and key is None and provider is None and (mode or self.mode) not in {"guide", "dry-run"}:
+            from ..file_tools import detect_organize_request, execute_folder_organize, plan_folder_organize
+
+            org = detect_organize_request(text)
+            if org is not None:
+                folder, org_mode = org
+                plan = plan_folder_organize(folder, mode=org_mode)
+                if plan is not None:
+                    if not plan.moves:
+                        await self.emit("say", text=f"「{folder.name}」里目前没有需要整理的散落文件。")
+                        return None
+                    summary = plan.summary()
+                    approved = True
+                    if self.confirmations:
+                        cid = "c_" + uuid.uuid4().hex
+                        reply = await self.request(
+                            cid,
+                            "confirm.request",
+                            self.cfg.confirm_timeout_s,
+                            confirm_id=cid,
+                            cmd_id=None,
+                            summary=summary + "（仅归类到子文件夹，不删除、不覆盖）",
+                            countdown_s=self.cfg.confirm_timeout_s,
+                        )
+                        approved = bool(reply and reply.get("approved"))
+                    if not approved:
+                        await self.emit("say", text="已取消文件整理，未移动任何文件。")
+                        return None
+                    moved = await asyncio.to_thread(execute_folder_organize, plan)
+                    from ..memory import get_memory_hub
+
+                    snap = await asyncio.to_thread(get_memory_hub(self.cfg.data_dir).atlas.refresh_sync)
+                    await self.publish_memory()
+                    await self.emit("say", text=f"✓ 已安全整理完成：{summary}（实际移动 {moved} 个文件）。")
+                    return None
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1020,6 +1180,15 @@ class Session:
         try:
             await self.publish_tasks()
             await self.label("Thinking")
+            if self.host_exec:
+                try:
+                    from ..browser_cdp import read_clean_browser_snapshot
+
+                    dom_snap = await read_clean_browser_snapshot(timeout_s=0.35)
+                    if dom_snap is not None:
+                        b.hints.append(dom_snap.prompt_summary())
+                except Exception:
+                    pass
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
                 result = await b.run(t.title)
@@ -1066,6 +1235,7 @@ class Session:
             await self.emit("error", code="task", message=msg)
         self.tasks.done(t.id)
         self.current = None
+        await self.emit("task.progress", step=0, max_steps=1, summary="", status="done")
         await self.publish_tasks()
         await self.label("Listening")
 

@@ -183,7 +183,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.18",
+    appVersion: "0.3.19",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -1015,6 +1015,8 @@ export const App: React.FC = () => {
               settingsOpen={settingsOpen}
               guideOpen={settingsOpen && settingsSection === "guide"}
               hasUpdate={Boolean(updateInfo?.updateAvailable)}
+              demoState={state.demoState}
+              taskProgress={state.taskProgress}
               lastReply={state.lastReply}
               pendingConfirm={state.pendingConfirm}
               inputRef={inputRef}
@@ -1046,6 +1048,8 @@ export const App: React.FC = () => {
               }}
               onDismissReply={() => dispatch({ type: "set_reply", text: null })}
               onClearAllowedApp={() => handleUpdatePreferences({ allowed_app: "" })}
+              onStopDemo={() => clientRef.current?.stopDemo(undefined, true)}
+              onCancelDemo={() => clientRef.current?.cancelDemo()}
               onConfirmDecision={handleConfirmDecision}
             />
 
@@ -1080,6 +1084,7 @@ export const App: React.FC = () => {
                 canSaveLastRoutine={state.canSaveLastRoutine}
                 lastRoutineTitle={state.lastRoutineTitle}
                 memorySnapshot={state.memorySnapshot}
+                demoRecording={Boolean(state.demoState?.recording)}
                 onClose={() => setSettingsOpen(false)}
                 onUpdatePreferences={handleUpdatePreferences}
                 onDockPositionChange={handleDockPositionChange}
@@ -1099,6 +1104,13 @@ export const App: React.FC = () => {
                 }}
                 onForgetMemory={(app, clearAll) => {
                   clientRef.current?.forgetMemory(app, clearAll);
+                }}
+                onStartDemo={(name) => {
+                  clientRef.current?.startDemo(name);
+                  setSettingsOpen(false);
+                }}
+                onStopDemo={(name) => {
+                  clientRef.current?.stopDemo(name, true);
                 }}
                 onClearTimeline={() => dispatch({ type: "clear_timeline" })}
                 onResetMemory={handleResetMemory}

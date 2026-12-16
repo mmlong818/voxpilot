@@ -304,4 +304,19 @@ export class VoxPilotClient {
       data: clearAll ? { all: true } : app ? { app } : {},
     });
   }
+
+  startDemo(name?: string): boolean {
+    return this.send({ type: "demo.start", data: name ? { name } : {} });
+  }
+
+  stopDemo(name?: string, saveRoutine = true): boolean {
+    return this.send({
+      type: "demo.stop",
+      data: { save_routine: saveRoutine, ...(name ? { name } : {}) },
+    });
+  }
+
+  cancelDemo(): boolean {
+    return this.send({ type: "demo.cancel", data: {} });
+  }
 }

@@ -26,6 +26,9 @@ public enum EventType {
     public static let memoryGet = "memory.get"
     public static let memoryRefresh = "memory.refresh"
     public static let memoryForget = "memory.forget"
+    public static let demoStart = "demo.start"
+    public static let demoStop = "demo.stop"
+    public static let demoCancel = "demo.cancel"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -33,6 +36,8 @@ public enum EventType {
     public static let axQuery = "ax.query"
     public static let routinesUpdated = "routines.updated"
     public static let memoryUpdated = "memory.updated"
+    public static let demoState = "demo.state"
+    public static let taskProgress = "task.progress"
     public static let sessionCreated = "session.created"
     public static let sessionPreferencesUpdated = "session.preferences.updated"
     public static let sessionMemoryReset = "session.memory.reset"

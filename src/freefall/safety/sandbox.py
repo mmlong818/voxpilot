@@ -155,6 +155,8 @@ def launch_clean_browser(url: str = "", browser: str = "auto") -> tuple[str, str
     args = [
         str(binary),
         f"--user-data-dir={profile}",
+        "--remote-debugging-port=9222",
+        "--remote-debugging-address=127.0.0.1",
         "--no-first-run",
         "--no-default-browser-check",
         "--new-window",

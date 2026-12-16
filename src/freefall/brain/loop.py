@@ -157,6 +157,7 @@ class Brain:
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         elements=None,
+        on_progress: Callable[[dict], object] | None = None,
     ):
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -179,6 +180,7 @@ class Brain:
         self.cursor = cursor
         self.ax_chain = ax_chain
         self.user_idle = user_idle
+        self.on_progress = on_progress
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
@@ -203,6 +205,34 @@ class Brain:
         self._last_click_xy: tuple[float, float] | None = None
         self._same_spot_streak: int = 0
         self._loop_guard_reason: str | None = None
+        self._recoveries: int = 0
+        self._current_turn: int = 0
+
+    def _emit_progress(
+        self,
+        summary: str,
+        *,
+        step: int | None = None,
+        status: str = "running",
+        strategy: str = "",
+    ) -> None:
+        cb = self.on_progress
+        if cb is None:
+            return
+        payload = {
+            "step": max(1, int(step if step is not None else max(1, self._current_turn))),
+            "max_steps": max(1, int(self.cfg.max_turns)),
+            "summary": str(summary)[:120],
+            "status": status,
+        }
+        if strategy:
+            payload["strategy"] = strategy[:80]
+        try:
+            res = cb(payload)
+            if asyncio.iscoroutine(res):
+                asyncio.create_task(res)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -789,15 +819,47 @@ class Brain:
                 )
                 if is_click or is_return:
                     self._stale_action_streak += 1
-                    self.feedback.append(
-                        f"Notice: {last_cmd.as_written} caused no visible screen change. "
-                        "Do NOT assume it succeeded or blindly repeat the same click; check focus, menus, or try another target."
-                    )
                     limit = self.cfg.loop_guard_limit
+                    if self._stale_action_streak == 2 and (limit <= 0 or limit > 2):
+                        self._recoveries += 1
+                        if last_cmd.verb in ("click", "double"):
+                            strategy = "改用系统控件或快捷键"
+                            advice = (
+                                f"SELF-RECOVERY (Strategy Switch): {last_cmd.as_written} caused no screen change twice. "
+                                "Switch strategy NOW instead of clicking the same spot again: "
+                                "(1) trigger a numbered UIA control (#N) if available, OR "
+                                "(2) use a keyboard shortcut / Tab / Enter / Alt menu, OR "
+                                "(3) scroll first to bring the real button into view."
+                            )
+                        elif last_cmd.verb == "el_press":
+                            strategy = "改用坐标点击或先激活窗口"
+                            advice = (
+                                f"SELF-RECOVERY (Strategy Switch): UIA press {last_cmd.as_written} had no visible effect twice. "
+                                "Switch strategy NOW: try a direct coordinate click/double-click on the control center, "
+                                "or focus the target window with open \"AppName\" first."
+                            )
+                        else:
+                            strategy = "检查弹窗并点击确认按钮"
+                            advice = (
+                                f"SELF-RECOVERY (Strategy Switch): {last_cmd.as_written} caused no reaction twice. "
+                                "Check if a dialog/popup or unfocused field is blocking, and explicitly click the submit/target button."
+                            )
+                        self.feedback.append(advice)
+                        self._log("self_recovery", cmd=last_cmd.as_written, strategy=strategy)
+                        self._emit_progress(
+                            f"上一步无反应，正在自动换招重试（{strategy}）…",
+                            status="recovering",
+                            strategy=strategy,
+                        )
+                    else:
+                        self.feedback.append(
+                            f"Notice: {last_cmd.as_written} caused no visible screen change. "
+                            "Do NOT assume it succeeded or blindly repeat the same click; check focus, menus, or try another target."
+                        )
                     if limit > 0 and (self._stale_action_streak >= limit or self._same_spot_streak >= limit):
                         self._loop_guard_reason = (
                             f"连续 {max(self._stale_action_streak, self._same_spot_streak)} 次操作画面都没有变化"
-                            "（可能按钮无响应或窗口未聚焦），已自动暂停防卡死，等你接手或换个指令再试。"
+                            "（已尝试自动换招仍无响应，可能按钮不可点或窗口未聚焦），已暂停防卡死，等你接手或换个指令再试。"
                         )
             self._last_mutating_cmd = None
 
@@ -922,6 +984,12 @@ class Brain:
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
+            self._current_turn = turn
+            self._emit_progress(
+                f"第 {turn} 步：正在观察屏幕并规划操作…" if turn == 1 else f"第 {turn} 步：检查结果并继续执行…",
+                step=turn,
+                status="running",
+            )
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             turn_task = asyncio.create_task(self._turn(turn))

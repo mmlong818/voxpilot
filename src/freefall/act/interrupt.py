@@ -31,16 +31,26 @@ class UserInputMonitor:
         killswitch: KillSwitch,
         on_user_input: Callable[[str], None] | None = None,
         on_kill: Callable[[], None] | None = None,
+        on_raw_event: Callable[[dict], None] | None = None,
     ):
         self.killswitch = killswitch
         self.on_user_input = on_user_input
         self.on_kill = on_kill
+        self.on_raw_event = on_raw_event
         self.last_user_input: float | None = None  # time.monotonic
         self.user_events = 0
         self.error: str | None = None
         self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+
+    def handle_raw(self, payload: dict) -> None:
+        cb = self.on_raw_event
+        if cb is not None:
+            try:
+                cb(payload)
+            except Exception:
+                pass
 
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:

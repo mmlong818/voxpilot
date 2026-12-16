@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from "react";
 import type { ReplyBubbleSize, ReplyBubbleStyle } from "../bridge/platform";
 import type { ConnectionStatus } from "../protocol/client";
-import type { ConfirmRequestData, DockPosition, SessionMode } from "../protocol/types";
+import type {
+  ConfirmRequestData,
+  DemoStateData,
+  DockPosition,
+  SessionMode,
+  TaskProgressData,
+} from "../protocol/types";
 
 interface SkydiveDockProps {
   connection: ConnectionStatus;
@@ -17,6 +23,8 @@ interface SkydiveDockProps {
   settingsOpen: boolean;
   guideOpen?: boolean;
   hasUpdate?: boolean;
+  demoState?: DemoStateData | null;
+  taskProgress?: TaskProgressData | null;
   lastReply: string | null;
   pendingConfirm: ConfirmRequestData | null;
   inputRef?: React.RefObject<HTMLInputElement | null>;
@@ -30,6 +38,8 @@ interface SkydiveDockProps {
   onToggleSettings: () => void;
   onDismissReply: () => void;
   onClearAllowedApp?: () => void;
+  onStopDemo?: () => void;
+  onCancelDemo?: () => void;
   onConfirmDecision: (confirmId: string, approved: boolean) => void;
 }
 
@@ -80,6 +90,8 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   settingsOpen,
   guideOpen = false,
   hasUpdate = false,
+  demoState = null,
+  taskProgress = null,
   lastReply,
   pendingConfirm,
   inputRef,
@@ -93,6 +105,8 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   onToggleSettings,
   onDismissReply,
   onClearAllowedApp,
+  onStopDemo,
+  onCancelDemo,
   onConfirmDecision,
 }) => {
   const [countdown, setCountdown] = useState<number>(pendingConfirm?.countdown_s ?? 15);
@@ -366,8 +380,64 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
         </div>
       )}
 
+      {/* Live Watch-Me-Do Demonstration Recording Bar */}
+      {demoState?.recording && !pendingConfirm && (
+        <div className="sd-demo-bar" role="status" aria-live="polite">
+          <div className="sd-demo-bar-text">
+            <span className="sd-demo-pulse" aria-hidden="true" />
+            <strong>
+              示范录制中 · 已记录 {demoState.steps_count} 步
+              {demoState.apps && demoState.apps.length > 0 ? `（${demoState.apps[0]}）` : ""}
+            </strong>
+          </div>
+          <div className="sd-inline-group">
+            <button
+              type="button"
+              className="sd-btn-primary"
+              onClick={() => onStopDemo?.()}
+            >
+              完成保存
+            </button>
+            <button
+              type="button"
+              className="sd-btn-ghost"
+              onClick={() => onCancelDemo?.()}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Step Task Live Progress & Auto Self-Recovery Pill */}
+      {taskProgress && taskProgress.status !== "done" && !pendingConfirm && !demoState?.recording && (
+        <div
+          className={`sd-progress-pill ${taskProgress.status === "recovering" ? "is-recovering" : ""}`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="sd-progress-head">
+            <span className="sd-progress-text">
+              {taskProgress.status === "recovering" ? "🔄 自动换招 · " : ""}
+              {taskProgress.summary || `第 ${taskProgress.step} 步执行中…`}
+            </span>
+            <span className="sd-progress-meta">
+              {taskProgress.step}/{taskProgress.max_steps}
+            </span>
+          </div>
+          <div className="sd-progress-track">
+            <div
+              className="sd-progress-fill"
+              style={{
+                width: `${Math.min(100, Math.max(12, Math.round((taskProgress.step / Math.max(1, taskProgress.max_steps)) * 100)))}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Fast On-Screen Text Reply Bubble */}
-      {lastReply && !pendingConfirm && (
+      {lastReply && !pendingConfirm && !demoState?.recording && (
         <div
           className={`sd-reply-bubble is-style-${replyStyle} is-size-${replySize}`}
           role="status"

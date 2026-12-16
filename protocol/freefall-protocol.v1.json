@@ -37,10 +37,10 @@
           "session.create", "session.preferences", "session.reset_memory", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "routine.list", "routine.save", "routine.delete",
-          "memory.get", "memory.refresh", "memory.forget",
+          "memory.get", "memory.refresh", "memory.forget", "demo.start", "demo.stop", "demo.cancel",
           "session.created", "session.preferences.updated", "session.memory.reset", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "routines.updated", "memory.updated"
+          "live.state", "live.transcript", "live.activity", "ax.query", "routines.updated", "memory.updated", "demo.state", "task.progress"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -66,8 +66,10 @@
         {"if": {"properties": {"type": {"const": "routine.list"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "routine.save"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineSave"}}}},
         {"if": {"properties": {"type": {"const": "routine.delete"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineDelete"}}}},
-        {"if": {"properties": {"type": {"enum": ["memory.get", "memory.refresh"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"enum": ["memory.get", "memory.refresh", "demo.cancel"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "memory.forget"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemoryForget"}}}},
+        {"if": {"properties": {"type": {"const": "demo.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DemoStart"}}}},
+        {"if": {"properties": {"type": {"const": "demo.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DemoStop"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "session.preferences.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionPreferencesUpdated"}}}},
         {"if": {"properties": {"type": {"const": "session.memory.reset"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionMemoryReset"}}}},
@@ -85,7 +87,9 @@
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
         {"if": {"properties": {"type": {"const": "routines.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/RoutinesUpdated"}}}},
-        {"if": {"properties": {"type": {"const": "memory.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/MemoryUpdated"}}}}
+        {"if": {"properties": {"type": {"const": "memory.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/MemoryUpdated"}}}},
+        {"if": {"properties": {"type": {"const": "demo.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/DemoState"}}}},
+        {"if": {"properties": {"type": {"const": "task.progress"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskProgress"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -93,7 +97,7 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop", "session.reset_memory", "routine.list", "memory.get", "memory.refresh"], "x-direction": "client-to-brain",
+      "x-events": ["input.audio.end", "live.stop", "session.reset_memory", "routine.list", "memory.get", "memory.refresh", "demo.cancel"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -397,6 +401,46 @@
         }
       },
       "examples": [{"apps_count": 12, "drives": ["C:\\"], "folders_count": 15, "refreshed_at": 0, "learned_apps": []}]
+    },
+    "DemoStart": {
+      "x-events": ["demo.start"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false,
+      "properties": {"name": {"type": "string", "maxLength": 80}},
+      "examples": [{"name": "导出月报"}]
+    },
+    "DemoStop": {
+      "x-events": ["demo.stop"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "maxLength": 80},
+        "save_routine": {"type": "boolean"}
+      },
+      "examples": [{"name": "导出月报", "save_routine": true}]
+    },
+    "DemoState": {
+      "x-events": ["demo.state"], "x-direction": "brain-to-client",
+      "type": "object", "required": ["recording", "steps_count"], "additionalProperties": false,
+      "properties": {
+        "recording": {"type": "boolean"},
+        "name": {"type": "string"},
+        "steps_count": {"type": "integer", "minimum": 0},
+        "apps": {"type": "array", "items": {"type": "string"}},
+        "preview_steps": {"type": "array", "items": {"type": "string"}},
+        "saved_routine": {"type": "string"}
+      },
+      "examples": [{"recording": true, "name": "导出月报", "steps_count": 2, "apps": ["calc"], "preview_steps": ["click 100 200"], "saved_routine": ""}]
+    },
+    "TaskProgress": {
+      "x-events": ["task.progress"], "x-direction": "brain-to-client",
+      "type": "object", "required": ["step", "max_steps", "summary", "status"], "additionalProperties": false,
+      "properties": {
+        "step": {"type": "integer", "minimum": 0},
+        "max_steps": {"type": "integer", "minimum": 1},
+        "summary": {"type": "string"},
+        "status": {"enum": ["running", "recovering", "done"]},
+        "strategy": {"type": "string"}
+      },
+      "examples": [{"step": 2, "max_steps": 12, "summary": "第 2 步：检查结果并继续执行…", "status": "running"}]
     },
     "SessionMemoryReset": {
       "x-events": ["session.memory.reset"], "x-direction": "brain-to-client",
