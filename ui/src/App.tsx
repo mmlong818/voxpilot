@@ -179,7 +179,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.12",
+    appVersion: "0.3.13",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -968,6 +968,8 @@ export const App: React.FC = () => {
         {onboardingOpen ? (
           <SkydiveOnboarding
             connection={state.connection}
+            label={state.label}
+            lastReply={state.lastReply}
             runtime={runtime}
             brainProcess={brainProcess}
             savedKeys={savedKeys}
@@ -989,6 +991,7 @@ export const App: React.FC = () => {
               }
             }}
             onTryCommand={sendCommand}
+            onStop={handleEmergencyStop}
             onComplete={() => {
               setOnboardingCompleted(true);
               setOnboardingOpen(false);

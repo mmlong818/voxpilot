@@ -7,25 +7,33 @@ import {
 } from "../bridge/platform";
 import type { ConnectionStatus } from "../protocol/client";
 
+const CALC_PRESETS = ["123 × 456", "88 + 99", "2026 ÷ 2"] as const;
+
 interface SkydiveOnboardingProps {
   connection: ConnectionStatus;
+  label: string;
+  lastReply: string | null;
   runtime: RuntimeInfo;
   brainProcess: BrainProcessStatus | null;
   savedKeys: SavedKeyStatus[];
   onStartLocalBrain: (provider?: string) => Promise<void>;
   onSaveKey: (vendor: string, secret: string) => Promise<void>;
   onTryCommand: (text: string) => Promise<void>;
+  onStop: () => void;
   onComplete: () => void;
 }
 
 export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
   connection,
+  label,
+  lastReply,
   runtime,
   brainProcess,
   savedKeys,
   onStartLocalBrain,
   onSaveKey,
   onTryCommand,
+  onStop,
   onComplete,
 }) => {
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -35,10 +43,11 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
   const [keyMsg, setKeyMsg] = useState<string>("");
   const [savingKey, setSavingKey] = useState(false);
   const [startingBrain, setStartingBrain] = useState(false);
-  const [triedInstant, setTriedInstant] = useState(false);
-  const [triedDryRun, setTriedDryRun] = useState(false);
+  const [calcExpr, setCalcExpr] = useState<string>(CALC_PRESETS[0]);
+  const [triedCalc, setTriedCalc] = useState(false);
 
   const hasSavedKey = savedKeys.some((k) => k.saved);
+  const isBusy = label === "Thinking" || label === "Working";
 
   const handleTestMic = async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -111,7 +120,7 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
         {[
           { id: 1 as const, label: "1. 权限与安全" },
           { id: 2 as const, label: "2. 模型与密钥" },
-          { id: 3 as const, label: "3. 试一句指令" },
+          { id: 3 as const, label: "3. 计算器实战" },
         ].map((item) => (
           <button
             key={item.id}
@@ -231,40 +240,83 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
         </form>
       )}
 
-      {/* Step 3: Try a safe command + remember 2 shortcuts */}
+      {/* Step 3: Live Calculator test (end-to-end verification) + 2 shortcuts */}
       {step === 3 && (
         <div className="sd-onboard-body">
           <div className="sd-row-col">
             <div className="sd-row-head">
-              <strong>现在就试一句（免密钥直接生效，立刻看到电脑响应）</strong>
+              <strong>用「计算器」实战验证 AI 看屏与操作</strong>
               <span className={connection === "connected" ? "sd-ok" : "sd-muted"}>
                 {connection === "connected" ? "内置大脑已连接" : "正在连接内置大脑…"}
               </span>
             </div>
-            <div className="sd-try-grid">
-              <button
-                type="button"
-                className={`sd-try-btn ${triedDryRun ? "is-done" : ""}`}
-                onClick={() => {
-                  setTriedDryRun(true);
-                  void onTryCommand("打开记事本");
-                }}
-              >
-                <strong>{triedDryRun ? "✓ 已执行「打开记事本」" : "试试「打开记事本」"}</strong>
-                <span>直接唤醒 Windows 记事本验证控制</span>
-              </button>
-              <button
-                type="button"
-                className={`sd-try-btn ${triedInstant ? "is-done" : ""}`}
-                onClick={() => {
-                  setTriedInstant(true);
-                  void onTryCommand("向下滚动");
-                }}
-              >
-                <strong>{triedInstant ? "✓ 已执行「向下滚动」" : "试试「向下滚动」"}</strong>
-                <span>免模型 0ms 即时滚动当前页面</span>
-              </button>
+
+            <div className="sd-calc-box">
+              <div className="sd-calc-presets" role="group" aria-label="示例算式">
+                {CALC_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`sd-chip ${calcExpr === preset ? "is-active" : ""}`}
+                    onClick={() => setCalcExpr(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <div className="sd-inline-group">
+                <input
+                  className="sd-field"
+                  type="text"
+                  value={calcExpr}
+                  onChange={(e) => setCalcExpr(e.target.value)}
+                  placeholder="输入算式，例如 123 × 456"
+                  aria-label="测试算式"
+                  disabled={!hasSavedKey}
+                />
+                {isBusy ? (
+                  <button type="button" className="sd-btn-danger" onClick={onStop}>
+                    立即停止
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="sd-btn-primary"
+                    disabled={connection !== "connected"}
+                    onClick={() => {
+                      setTriedCalc(true);
+                      if (hasSavedKey) {
+                        const expr = calcExpr.trim() || CALC_PRESETS[0];
+                        void onTryCommand(`打开计算器，帮我计算 ${expr} 等于多少`);
+                      } else {
+                        void onTryCommand("打开计算器");
+                      }
+                    }}
+                  >
+                    {hasSavedKey
+                      ? triedCalc
+                        ? "再算一次"
+                        : "打开计算器并计算"
+                      : "打开计算器"}
+                  </button>
+                )}
+              </div>
+              <span className="sd-calc-hint">
+                {hasSavedKey
+                  ? "点击后会自动打开 Windows 计算器，并由 AI 看屏按键算出结果（完整验证密钥、看屏与键鼠控制）。"
+                  : "当前未配置 API Key，点击将仅打开计算器验证系统控制；返回第 2 步填入 Key 后可体验 AI 自动按键算题。"}
+              </span>
             </div>
+
+            {(triedCalc || isBusy || lastReply) && (
+              <div className={`sd-calc-status ${isBusy ? "is-busy" : lastReply ? "is-done" : ""}`}>
+                {isBusy
+                  ? "● AI 正在看屏并操作计算器，请稍候…（随时可按两次 Esc 急停）"
+                  : lastReply
+                    ? `✓ AI 回复：${lastReply}`
+                    : "已发送测试指令，正在等待响应…"}
+              </div>
+            )}
           </div>
 
           <div className="sd-shortcut-strip">

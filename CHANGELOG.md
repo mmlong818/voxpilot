@@ -2,6 +2,9 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.13] — 2026-12-16 (Onboarding Step 3: Live Calculator Test)
+- **3-Step Onboarding Upgrade**: Replaced Step 3's static Notepad/Scroll demo with an interactive **Calculator Live Test** (`打开计算器并计算`). Includes preset expressions (`123 × 456`, `88 + 99`, `2026 ÷ 2`) plus custom input, live AI thinking/working feedback, an inline Stop button, and AI reply confirmation right inside the wizard—verifying API Key, screen vision, Local App Mirror, and Win32 input in a single click (with a graceful key-free `打开计算器` fallback when Demo mode is chosen).
+
 ## [v0.3.12] — 2026-12-16 (Lightweight Soft-Sandbox: App Cage + Clean Browser Profile)
 - **App Cage (专注单软件锁笼)**: Added an optional single-app soft-sandbox (`allowed_app` preference across WebSocket protocol, Brain `WireSink`, and desktop UI). When locked to an app (e.g., Edge, Chrome, Notepad, Calculator, or any custom app name with bilingual alias matching), VoxPilot blocks clicks, typing, shortcuts, and unrelated app launches the instant focus leaves that window—without needing Hyper-V or Windows Sandbox.
 - **Floating Dock Lock Pill**: Shows a compact amber `🔒 <App> ×` badge directly on the Skydive pill whenever App Cage is active, with one-click unlock.
