@@ -289,4 +289,19 @@ export class VoxPilotClient {
   deleteRoutine(name: string): boolean {
     return this.send({ type: "routine.delete", data: { name } });
   }
+
+  getMemory(): boolean {
+    return this.send({ type: "memory.get", data: {} });
+  }
+
+  refreshMemory(): boolean {
+    return this.send({ type: "memory.refresh", data: {} });
+  }
+
+  forgetMemory(app?: string, clearAll = false): boolean {
+    return this.send({
+      type: "memory.forget",
+      data: clearAll ? { all: true } : app ? { app } : {},
+    });
+  }
 }

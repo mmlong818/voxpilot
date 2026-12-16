@@ -245,10 +245,14 @@ class LiveAgent:
         if getattr(self.s, "host_exec", False):
             try:
                 from ..app_catalog import get_app_catalog
+                from ..memory import get_memory_hub
 
                 catalog_hint = get_app_catalog(self.s.cfg.data_dir).prompt_summary()
                 if catalog_hint:
                     prompt = prompt + "\n\n" + catalog_hint
+                active_app = self.s._current_app_name() if hasattr(self.s, "_current_app_name") else ""
+                for mh in get_memory_hub(self.s.cfg.data_dir).prompt_hints([active_app] if active_app else []):
+                    prompt = prompt + "\n\n" + mh
             except Exception:
                 pass
         custom = getattr(self.s, "custom_instructions", "")
@@ -505,6 +509,7 @@ class LiveAgent:
             for line in batch:
                 resolved, err = await self._resolve_line(line.strip())
                 if err:
+                    self._record_live_outcome(line.strip(), succeeded=False, note=err)
                     return {"ok": False, "done": done, "error": err}
                 out = await self.s.live_act([resolved])
                 status = out[-1] if out else "no result"
@@ -512,10 +517,30 @@ class LiveAgent:
                 self.last_act_t = self.s.clock.now()
                 self.force_next_frame()
                 if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
+                    self._record_live_outcome(line.strip(), succeeded=False, note=status)
                     if "denied" in status:
                         self.denials += 1
                     return {"ok": False, "done": done, "error": status}
+                self._record_live_outcome(line.strip(), succeeded=True)
         return {"ok": True, "done": done}
+
+    def _record_live_outcome(self, line: str, *, succeeded: bool, note: str = "") -> None:
+        if not getattr(self.s, "host_exec", False) or getattr(self.s, "mode", "") in {"dry-run", "guide"}:
+            return
+        try:
+            active_app = self.s._current_app_name() if hasattr(self.s, "_current_app_name") else ""
+            if not active_app:
+                return
+            from ..memory import get_memory_hub
+
+            get_memory_hub(self.s.cfg.data_dir).apps.record_action_outcome(
+                active_app,
+                line,
+                succeeded=succeeded,
+                context=note or (self.user_text or "")[:60],
+            )
+        except Exception:
+            pass
 
     async def tool_check(self, question: str = "") -> dict:
         if self.last_act_t is not None:

@@ -17,6 +17,7 @@ import type { ConnectionStatus } from "../protocol/client";
 import type {
   DockPosition,
   KeepFocusMode,
+  MemorySnapshot,
   ModelSpeed,
   MouseSpeed,
   RoutineItem,
@@ -57,6 +58,7 @@ interface SkydiveSettingsProps {
   routines: RoutineItem[];
   canSaveLastRoutine: boolean;
   lastRoutineTitle: string;
+  memorySnapshot: MemorySnapshot | null;
   onClose: () => void;
   onUpdatePreferences: (patch: Partial<SessionPreferences>) => void;
   onDockPositionChange: (pos: DockPosition) => void;
@@ -67,6 +69,8 @@ interface SkydiveSettingsProps {
   onResetCleanBrowser: () => Promise<void>;
   onSaveLastRoutine: (name?: string) => void;
   onDeleteRoutine: (name: string) => void;
+  onRefreshMemory: () => void;
+  onForgetMemory: (app?: string, clearAll?: boolean) => void;
   onClearTimeline: () => void;
   onResetMemory: () => void;
   onToggleTheme: () => void;
@@ -186,6 +190,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   routines,
   canSaveLastRoutine,
   lastRoutineTitle,
+  memorySnapshot,
   onClose,
   onUpdatePreferences,
   onDockPositionChange,
@@ -196,6 +201,8 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   onResetCleanBrowser,
   onSaveLastRoutine,
   onDeleteRoutine,
+  onRefreshMemory,
+  onForgetMemory,
   onClearTimeline,
   onResetMemory,
   onToggleTheme,
@@ -230,6 +237,8 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   const [maskedAppsInput, setMaskedAppsInput] = useState(preferences.privacy_masked_apps ?? "");
   const [routineNameInput, setRoutineNameInput] = useState("");
   const [routineMsg, setRoutineMsg] = useState("");
+  const [memoryMsg, setMemoryMsg] = useState("");
+  const [expandedMemApp, setExpandedMemApp] = useState<string | null>(null);
   const [pairNotice, setPairNotice] = useState("");
   const [providerInput, setProviderInput] = useState("");
   const [nativeMode, setNativeMode] = useState<"dry-run" | "background">("background");
@@ -453,10 +462,10 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             </div>
           </div>
 
-          {/* Privacy & Routine Tips + Footer Actions */}
+          {/* Memory & Privacy Tips + Footer Actions */}
           <div className="sd-guide-tip">
-            <strong>放心用小贴士：</strong>
-            密码框在截屏前会自动涂黑；发消息、付款、删文件前会红框暂停等你点确认；常用步骤跑通一次后，可在「常用设置 → 快捷剧本」存下来，以后 0 费用瞬间回放。
+            <strong>越用越懂你的记忆系统：</strong>
+            VoxPilot 会自动记住本机软件、磁盘与常用目录（随时可点「刷新电脑目录」或直接说「刷新电脑记忆」更新）；每次操作陌生软件时的按键发现、有效做法与踩坑教训也会自动沉淀，下次再用直接调取；密码框与打字正文绝不落盘。
           </div>
 
           <div className="sd-row sd-row-divider">
@@ -816,6 +825,105 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+
+          {/* Group 5: Persistent Computer & Per-App Experience Memory */}
+          <div className="sd-row-col sd-row-divider">
+            <div className="sd-row-head">
+              <strong>电脑与应用记忆（越用越懂你）</strong>
+              <div className="sd-inline-group">
+                <button
+                  type="button"
+                  className="sd-btn-ghost"
+                  disabled={connection !== "connected"}
+                  onClick={() => {
+                    onRefreshMemory();
+                    setMemoryMsg("正在重新扫描本机已装软件、磁盘与常用目录…");
+                  }}
+                >
+                  刷新电脑目录
+                </button>
+                {memorySnapshot && memorySnapshot.learned_apps.length > 0 && (
+                  <button
+                    type="button"
+                    className="sd-btn-danger-link"
+                    onClick={() => {
+                      onForgetMemory(undefined, true);
+                      setExpandedMemApp(null);
+                      setMemoryMsg("已清空全部软件的使用经验记忆（不影响本机目录）。");
+                    }}
+                  >
+                    清空经验
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="sd-hint">
+              {memorySnapshot
+                ? `已认识 ${memorySnapshot.apps_count} 个软件 · ${memorySnapshot.drives.length} 个磁盘（${
+                    memorySnapshot.drives.slice(0, 4).join("、") || "扫描中"
+                  }）· ${memorySnapshot.folders_count} 个常用目录 · 积累 ${
+                    memorySnapshot.learned_apps.length
+                  } 个软件的实操经验`
+                : "连接大脑后自动加载本机软件、磁盘目录与跨会话软件经验（不含密码与正文内容）。"}
+            </div>
+            {memoryMsg && <div className="sd-hint">{memoryMsg}</div>}
+            {memorySnapshot && memorySnapshot.learned_apps.length > 0 && (
+              <div className="sd-routine-list">
+                {memorySnapshot.learned_apps.slice(0, 10).map((item) => {
+                  const open = expandedMemApp === item.app;
+                  return (
+                    <div key={item.app} className="sd-row-col sd-list-item">
+                      <div className="sd-list-head">
+                        <button
+                          type="button"
+                          className="sd-text-btn"
+                          style={{ padding: 0, textAlign: "left" }}
+                          onClick={() => setExpandedMemApp(open ? null : item.app)}
+                        >
+                          {open ? "▾" : "▸"} {item.display_name}
+                        </button>
+                        <div className="sd-inline-group">
+                          <span className="sd-muted">
+                            {item.controls_count} 按键 · {item.worked_count} 有效 · {item.pitfalls_count} 避雷
+                          </span>
+                          <button
+                            type="button"
+                            className="sd-btn-danger-link"
+                            onClick={() => {
+                              onForgetMemory(item.app, false);
+                              if (open) setExpandedMemApp(null);
+                              setMemoryMsg(`已遗忘「${item.display_name}」的历史经验。`);
+                            }}
+                          >
+                            忘掉
+                          </button>
+                        </div>
+                      </div>
+                      {open && (
+                        <div className="sd-row-col" style={{ gap: 4, paddingTop: 4 }}>
+                          {item.top_controls && item.top_controls.length > 0 && (
+                            <div className="sd-hint">
+                              已探索控件：{item.top_controls.join("、")}
+                            </div>
+                          )}
+                          {item.top_worked && item.top_worked.length > 0 && (
+                            <div className="sd-hint">
+                              亲测有效：{item.top_worked.join("；")}
+                            </div>
+                          )}
+                          {item.top_pitfalls && item.top_pitfalls.length > 0 && (
+                            <div className="sd-hint">
+                              历史避雷：{item.top_pitfalls.join("；")}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

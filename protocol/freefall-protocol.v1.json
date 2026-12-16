@@ -37,9 +37,10 @@
           "session.create", "session.preferences", "session.reset_memory", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "routine.list", "routine.save", "routine.delete",
+          "memory.get", "memory.refresh", "memory.forget",
           "session.created", "session.preferences.updated", "session.memory.reset", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "routines.updated"
+          "live.state", "live.transcript", "live.activity", "ax.query", "routines.updated", "memory.updated"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -65,6 +66,8 @@
         {"if": {"properties": {"type": {"const": "routine.list"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "routine.save"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineSave"}}}},
         {"if": {"properties": {"type": {"const": "routine.delete"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineDelete"}}}},
+        {"if": {"properties": {"type": {"enum": ["memory.get", "memory.refresh"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "memory.forget"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemoryForget"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "session.preferences.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionPreferencesUpdated"}}}},
         {"if": {"properties": {"type": {"const": "session.memory.reset"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionMemoryReset"}}}},
@@ -81,7 +84,8 @@
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
-        {"if": {"properties": {"type": {"const": "routines.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/RoutinesUpdated"}}}}
+        {"if": {"properties": {"type": {"const": "routines.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/RoutinesUpdated"}}}},
+        {"if": {"properties": {"type": {"const": "memory.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/MemoryUpdated"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -89,7 +93,7 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop", "session.reset_memory", "routine.list"], "x-direction": "client-to-brain",
+      "x-events": ["input.audio.end", "live.stop", "session.reset_memory", "routine.list", "memory.get", "memory.refresh"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -354,6 +358,45 @@
         "last_title": {"type": "string"}
       },
       "examples": [{"routines": [], "can_save_last": false, "last_title": ""}]
+    },
+    "MemoryForget": {
+      "x-events": ["memory.forget"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "app": {"type": "string", "maxLength": 120},
+        "all": {"type": "boolean"}
+      },
+      "examples": [{"app": "calc"}, {"all": true}]
+    },
+    "MemoryUpdated": {
+      "x-events": ["memory.updated"], "x-direction": "brain-to-client",
+      "type": "object", "required": ["apps_count", "drives", "folders_count", "learned_apps"], "additionalProperties": false,
+      "properties": {
+        "apps_count": {"type": "integer", "minimum": 0},
+        "drives": {"type": "array", "items": {"type": "string"}},
+        "folders_count": {"type": "integer", "minimum": 0},
+        "refreshed_at": {"type": "number"},
+        "learned_apps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["app", "display_name", "controls_count", "worked_count", "pitfalls_count", "episodes_count"],
+            "properties": {
+              "app": {"type": "string"},
+              "display_name": {"type": "string"},
+              "controls_count": {"type": "integer"},
+              "worked_count": {"type": "integer"},
+              "pitfalls_count": {"type": "integer"},
+              "episodes_count": {"type": "integer"},
+              "last_used_at": {"type": "number"},
+              "top_controls": {"type": "array", "items": {"type": "string"}},
+              "top_worked": {"type": "array", "items": {"type": "string"}},
+              "top_pitfalls": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        }
+      },
+      "examples": [{"apps_count": 12, "drives": ["C:\\"], "folders_count": 15, "refreshed_at": 0, "learned_apps": []}]
     },
     "SessionMemoryReset": {
       "x-events": ["session.memory.reset"], "x-direction": "brain-to-client",

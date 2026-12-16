@@ -2,6 +2,11 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.18] — 2026-12-16 (Persistent Computer Atlas & Per-App Trial-and-Error Experience Memory)
+- **Layer 1 — Persistent Computer Environment Atlas (`src/freefall/memory.py` → `env-atlas.json`)**: Automatically scans local drives/volumes and key user folders (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive, plus top-level folders of data drives) on first launch, loads in <2ms on subsequent startups, auto-refreshes when stale (6h), and supports instant refresh via Settings (**「刷新电脑目录」**) or voice (**「刷新电脑记忆」**) — strictly skipping sensitive/system directories (`.ssh`, `.git`, `node_modules`, `AppData`, `$RECYCLE.BIN`) and never reading file contents.
+- **Layer 2 — Per-App Skill & Trial-and-Error Memory (`src/freefall/memory.py` → `app-memory.json`)**: Automatically harvests non-sensitive UIA controls & screen regions for every app encountered, records proven working tactics and failed/rejected/stale-screen pitfalls from EVERY attempt (both Planner and Live voice modes, including failed runs!), self-heals by demoting tactics that break after app updates, and recalls only relevant app memory automatically on the next run. Typed text literals are always redacted to `<text>` and password controls are never persisted.
+- **Protocol & UI Management (`protocol/freefall-protocol.v1.json`, `Protocol.swift`, `SkydiveSettings.tsx`)**: Added `memory.get`, `memory.refresh`, `memory.forget`, and `memory.updated` events plus a clean **「电脑与应用记忆（越用越懂你）」** card in Common Settings showing indexed apps/drives/folders and expandable per-app learned controls, proven tactics, and pitfalls with 1-click forget.
+
 ## [v0.3.17] — 2026-12-16 (Dock Left Icon Polish)
 - **Removed Misleading Red Status Dot (`SkydiveDock.tsx`, `app.css`)**: Replaced the colored status dot on the left of the floating pill (which turned solid red after pausing/stopping and resembled a recording or close/error button) with a clear **dock-alignment icon** reflecting the current top-left / top-center / top-right snap position, plus a subtle monochrome spinner while AI is actively working.
 

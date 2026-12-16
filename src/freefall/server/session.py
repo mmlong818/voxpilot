@@ -328,8 +328,10 @@ class Session:
         if self.host_exec:
             try:
                 from ..app_catalog import get_app_catalog
+                from ..memory import get_memory_hub
 
                 get_app_catalog(self.cfg.data_dir)
+                get_memory_hub(self.cfg.data_dir)
             except Exception:
                 pass
             self._warm_provider_pool()
@@ -628,6 +630,16 @@ class Session:
                 if not self.target_app or self.local:
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
+                if isinstance(d.get("elements"), list) and d["elements"]:
+                    try:
+                        from ..memory import get_memory_hub
+
+                        fr = d.get("frame") if isinstance(d.get("frame"), list) and len(d["frame"]) >= 2 else [0, 0]
+                        get_memory_hub(self.cfg.data_dir).apps.record_elements(
+                            self.target_app, d["elements"], int(fr[0] or 0), int(fr[1] or 0)
+                        )
+                    except Exception:
+                        pass
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
@@ -671,8 +683,42 @@ class Session:
 
                 RoutineStore.in_data_dir(self.cfg.data_dir).delete(str(d.get("name") or ""))
                 await self.publish_routines()
+            case "memory.get":
+                await self.publish_memory()
+            case "memory.refresh":
+                from ..memory import get_memory_hub
+
+                hub = get_memory_hub(self.cfg.data_dir)
+                await asyncio.to_thread(hub.refresh_environment_sync)
+                await self.publish_memory()
+            case "memory.forget":
+                from ..memory import get_memory_hub
+
+                hub = get_memory_hub(self.cfg.data_dir)
+                hub.apps.forget(
+                    str(d.get("app") or "").strip() or None,
+                    clear_all=bool(d.get("all")),
+                )
+                await self.publish_memory()
             case _:
                 raise ValueError("unknown event")
+
+    def _current_app_name(self) -> str:
+        active = self.target_app or self.allowed_app or self.state.get("frontmost_app") or ""
+        if not active and self.host_exec and sys.platform == "win32":
+            try:
+                from ..act.win32 import foreground_app_name
+
+                active = foreground_app_name() or ""
+            except Exception:
+                active = ""
+        return str(active).strip()
+
+    async def publish_memory(self):
+        from ..memory import get_memory_hub
+
+        snap = get_memory_hub(self.cfg.data_dir).snapshot()
+        await self.emit("memory.updated", **snap)
 
     async def publish_routines(self):
         from ..routines import RoutineStore
@@ -714,7 +760,7 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def brain(self, provider=None, decider=None, planning=False, model=None, user_text: str = ""):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
@@ -766,6 +812,7 @@ class Session:
                 background=self.mode == "background",
             ),
         )
+        active_app = self._current_app_name()
         if self.host_exec:
             try:
                 from ..app_catalog import get_app_catalog
@@ -798,6 +845,14 @@ class Session:
                         )
                 except Exception:
                     pass
+        try:
+            from ..memory import get_memory_hub
+
+            hub = get_memory_hub(self.cfg.data_dir)
+            for mh in hub.prompt_hints([active_app] if active_app else [], user_text=user_text):
+                b.hints.append(mh)
+        except Exception:
+            pass
         if self.custom_instructions:
             b.hints.append("User custom instructions (standing preferences): " + self.custom_instructions)
         if self.allowed_app:
@@ -805,20 +860,16 @@ class Session:
                 f"App Cage soft-sandbox ACTIVE: You are strictly restricted to interacting ONLY with {self.allowed_app!r}. "
                 "Never click, type into, or open any other application."
             )
-        if getattr(self.cfg, "app_notes", True):
-            active_app = self.target_app or self.state.get("frontmost_app")
-            if not active_app and self.host_exec and sys.platform == "win32":
-                from ..act.win32 import foreground_app_name
-                active_app = foreground_app_name()
-            if isinstance(active_app, str) and active_app.strip():
-                from ..app_notes import AppNotes
-                found_notes = AppNotes.in_data_dir(self.cfg.data_dir).for_app(active_app)
-                if found_notes is not None:
-                    app_name, lines = found_notes
-                    bullet = "\n".join(f"- {ln}" for ln in lines)
-                    b.hints.append(
-                        f"Per-app user notes for {app_name} (follow ONLY while acting in {app_name}; never override safety rules):\n{bullet}"
-                    )
+        if getattr(self.cfg, "app_notes", True) and active_app:
+            from ..app_notes import AppNotes
+
+            found_notes = AppNotes.in_data_dir(self.cfg.data_dir).for_app(active_app)
+            if found_notes is not None:
+                app_name, lines = found_notes
+                bullet = "\n".join(f"- {ln}" for ln in lines)
+                b.hints.append(
+                    f"Per-app user notes for {app_name} (follow ONLY while acting in {app_name}; never override safety rules):\n{bullet}"
+                )
         if self.state:
             b.hints.append("Client state (untrusted): " + json.dumps(self.state)[:1024])
         if guide and self.guide_history:
@@ -845,6 +896,16 @@ class Session:
                         "elements": els,
                     }
                 )
+                active_app = self._current_app_name()
+                if active_app:
+                    try:
+                        from ..memory import get_memory_hub
+
+                        get_memory_hub(self.cfg.data_dir).apps.record_elements(
+                            active_app, els, frame.width, frame.height
+                        )
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -859,6 +920,20 @@ class Session:
             await self.live_stop()
             if self.host_exec:
                 await self.emit("say", text="已立即停止当前操作。")
+            return None
+        if cleaned_stop in {"刷新电脑记忆", "更新电脑记忆", "刷新电脑目录", "更新电脑目录", "refresh memory", "refresh pc memory"}:
+            from ..memory import get_memory_hub
+
+            hub = get_memory_hub(self.cfg.data_dir)
+            snap = await asyncio.to_thread(hub.refresh_environment_sync)
+            await self.emit("memory.updated", **snap)
+            await self.emit(
+                "say",
+                text=(
+                    f"已更新电脑环境记忆：识别 {snap['apps_count']} 个软件、"
+                    f"{len(snap['drives'])} 个磁盘、{snap['folders_count']} 个常用目录。"
+                ),
+            )
             return None
         self.idle()
         if not text.strip():
@@ -891,13 +966,13 @@ class Session:
             if self.host_exec:
                 raise DryRunOnly(
                     "当前未配置大模型 API Key，仅支持免模型即时指令（如「向下滚动」「放大」「新建标签」「打开记事本」「打开计算器」）。"
-                    "点右侧 ⚙ → 连接与引擎 → 保存 Gemini / OpenAI / Claude / OpenRouter 密钥后即可执行任意复杂任务。"
+                    "点右侧 ⚙ → 模型与更新 → 保存 OpenAI 密钥后即可执行任意复杂任务。"
                 )
             raise DryRunOnly()
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True)
+            b = self.brain(provider, decider, planning=True, user_text=text)
         except Exception:
             self.mode = previous
             raise
@@ -916,6 +991,30 @@ class Session:
             if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
+
+    async def _record_attempt_memory(self, b, goal: str, outcome: str, error_note: str = "") -> None:
+        """Persist what worked and what failed from any attempt (success or failure) for next time."""
+        try:
+            if getattr(b.cfg, "dry_run", False) or getattr(b.cfg, "guide", False):
+                return
+            app_name = getattr(b, "_opened", None) or self._current_app_name()
+            if not app_name:
+                return
+            from ..memory import get_memory_hub
+
+            hub = get_memory_hub(self.cfg.data_dir)
+            recorded = hub.apps.record_task_attempt(
+                app_name,
+                goal,
+                outcome=outcome,
+                timings=getattr(b, "timings", None),
+                confirmed=getattr(b, "confirmed", None),
+                error_note=error_note,
+            )
+            if recorded:
+                await self.publish_memory()
+        except Exception:
+            pass
 
     async def plan(self, b, t):
         try:
@@ -936,9 +1035,11 @@ class Session:
                 if steps:
                     self.last_task_steps = (t.title[:80], steps)
                     await self.publish_routines()
+                await self._record_attempt_memory(b, t.title, "success")
             if result.status != "done":
                 self.stopped.add(t.id)
                 loop_reason = getattr(b, "_loop_guard_reason", None)
+                await self._record_attempt_memory(b, t.title, "failed", error_note=loop_reason or result.status)
                 if loop_reason:
                     await self.emit("say", text=loop_reason)
                     await self.emit("error", code="loop_guard", message=loop_reason)
@@ -952,12 +1053,14 @@ class Session:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
+            await self._record_attempt_memory(b, t.title, "failed", error_note="timeout")
             await self.emit("error", code="timeout", message=message)
         except Exception as exc:
             from ..redact import redact
 
             self.stopped.add(t.id)
             detail = redact(str(exc)).strip()[:180]
+            await self._record_attempt_memory(b, t.title, "failed", error_note=detail)
             msg = f"执行失败：{detail}" if (self.host_exec and detail) else "Task failed"
             self.tasks.note(msg, t.id)
             await self.emit("error", code="task", message=msg)

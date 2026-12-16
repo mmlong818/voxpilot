@@ -183,7 +183,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.17",
+    appVersion: "0.3.18",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -558,6 +558,7 @@ export const App: React.FC = () => {
     }
     if (event.type === "session.created") {
       clientRef.current?.listRoutines();
+      clientRef.current?.getMemory();
     }
     if (event.type === "computer.commands" && prefsRef.current.mode === "dry-run") {
       clientRef.current?.ackCommands(
@@ -1078,6 +1079,7 @@ export const App: React.FC = () => {
                 routines={state.routines}
                 canSaveLastRoutine={state.canSaveLastRoutine}
                 lastRoutineTitle={state.lastRoutineTitle}
+                memorySnapshot={state.memorySnapshot}
                 onClose={() => setSettingsOpen(false)}
                 onUpdatePreferences={handleUpdatePreferences}
                 onDockPositionChange={handleDockPositionChange}
@@ -1091,6 +1093,12 @@ export const App: React.FC = () => {
                 }}
                 onDeleteRoutine={(name) => {
                   clientRef.current?.deleteRoutine(name);
+                }}
+                onRefreshMemory={() => {
+                  clientRef.current?.refreshMemory();
+                }}
+                onForgetMemory={(app, clearAll) => {
+                  clientRef.current?.forgetMemory(app, clearAll);
                 }}
                 onClearTimeline={() => dispatch({ type: "clear_timeline" })}
                 onResetMemory={handleResetMemory}

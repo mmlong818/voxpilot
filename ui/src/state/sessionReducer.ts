@@ -4,6 +4,7 @@ import type {
   ClockReportData,
   ConfirmRequestData,
   InkDrawData,
+  MemorySnapshot,
   RoutineItem,
   SafetyOutcome,
   SessionMode,
@@ -44,6 +45,7 @@ export interface SessionState {
   routines: RoutineItem[];
   canSaveLastRoutine: boolean;
   lastRoutineTitle: string;
+  memorySnapshot: MemorySnapshot | null;
   pendingConfirm: ConfirmRequestData | null;
   inkShapes: TimedInkShape[];
   lastTarget: { x: number; y: number } | null;
@@ -98,6 +100,7 @@ export function createInitialState(
     routines: [],
     canSaveLastRoutine: false,
     lastRoutineTitle: "",
+    memorySnapshot: null,
     pendingConfirm: null,
     inkShapes: [],
     lastTarget: null,
@@ -413,6 +416,12 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
             routines: Array.isArray(ev.data.routines) ? ev.data.routines : [],
             canSaveLastRoutine: ev.data.can_save_last === true,
             lastRoutineTitle: typeof ev.data.last_title === "string" ? ev.data.last_title : "",
+          };
+
+        case "memory.updated":
+          return {
+            ...state,
+            memorySnapshot: ev.data,
           };
 
         case "error":

@@ -232,6 +232,27 @@ export interface RoutinesUpdatedData {
   last_title?: string;
 }
 
+export interface LearnedAppMemory {
+  app: string;
+  display_name: string;
+  controls_count: number;
+  worked_count: number;
+  pitfalls_count: number;
+  episodes_count: number;
+  last_used_at?: number;
+  top_controls?: string[];
+  top_worked?: string[];
+  top_pitfalls?: string[];
+}
+
+export interface MemorySnapshot {
+  apps_count: number;
+  drives: string[];
+  folders_count: number;
+  refreshed_at?: number;
+  learned_apps: LearnedAppMemory[];
+}
+
 export type ClientEvent =
   | { type: "session.create"; data: SessionCreateData }
   | { type: "session.preferences"; data: Partial<SessionPreferences> }
@@ -250,7 +271,10 @@ export type ClientEvent =
   | { type: "live.stop"; data: Record<string, never> }
   | { type: "routine.list"; data: Record<string, never> }
   | { type: "routine.save"; data: { name?: string; triggers?: string[]; steps?: string[]; from_last?: boolean } }
-  | { type: "routine.delete"; data: { name: string } };
+  | { type: "routine.delete"; data: { name: string } }
+  | { type: "memory.get"; data: Record<string, never> }
+  | { type: "memory.refresh"; data: Record<string, never> }
+  | { type: "memory.forget"; data: { app?: string; all?: boolean } };
 
 export interface BrainEnvelope<TType extends string = string, TData = Record<string, unknown>> {
   type: TType;
@@ -279,6 +303,7 @@ export type BrainEvent =
   | BrainEnvelope<"live.transcript", LiveTranscriptData>
   | BrainEnvelope<"live.activity", LiveActivityData>
   | BrainEnvelope<"ax.query", { query_id: string; app?: string | null }>
-  | BrainEnvelope<"routines.updated", RoutinesUpdatedData>;
+  | BrainEnvelope<"routines.updated", RoutinesUpdatedData>
+  | BrainEnvelope<"memory.updated", MemorySnapshot>;
 
 export const DEFAULT_BRAIN_URL = "ws://127.0.0.1:8765/v1/session";
