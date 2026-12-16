@@ -126,20 +126,11 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
 
   const lower = label.toLowerCase();
   const isWorking = lower.includes("work") || lower.includes("think") || lower.includes("wait");
-  const isPaused = lower.includes("pause");
   const showStop = recording || liveOn || isWorking || Boolean(pendingConfirm);
   const specialModeBadge = SPECIAL_MODE_BADGE[mode];
+  const isOffline = connection !== "connected";
 
-  const dotClass =
-    connection !== "connected"
-      ? "sd-dot sd-dot-offline"
-      : recording || liveOn
-        ? "sd-dot sd-dot-listening"
-        : isWorking
-          ? "sd-dot sd-dot-working"
-          : isPaused
-            ? "sd-dot sd-dot-paused"
-            : "sd-dot sd-dot-ready";
+  const snapBarX = dockPosition === "left" ? 5 : dockPosition === "right" ? 13 : 9;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -153,12 +144,34 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
       <div className="sd-pill" data-tauri-drag-region>
         <button
           type="button"
-          className="sd-icon-btn sd-snap-btn"
-          title={SNAP_TITLES[dockPosition]}
+          className={`sd-icon-btn sd-snap-btn ${isOffline ? "is-offline" : ""}`}
+          title={
+            isOffline
+              ? "正在连接内置大脑…（点击可切换停靠位置）"
+              : isWorking
+                ? "AI 正在处理中…（点击可切换停靠位置）"
+                : SNAP_TITLES[dockPosition]
+          }
           aria-label="切换停靠位置"
           onClick={onCycleSnap}
         >
-          <span className={dotClass} />
+          {isWorking ? (
+            <span className="sd-spinner" aria-hidden="true" />
+          ) : (
+            <svg
+              className="sd-svg-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4.5" width="18" height="15" rx="3" />
+              <line x1={snapBarX} y1="8.5" x2={snapBarX + 6} y2="8.5" strokeWidth="2.4" />
+            </svg>
+          )}
         </button>
 
         <form className="sd-input-form" onSubmit={handleSubmit}>

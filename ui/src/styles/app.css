@@ -156,32 +156,24 @@ html[data-transparent="true"] #root {
   flex-shrink: 0;
 }
 
-.sd-dot {
-  width: 9px;
-  height: 9px;
+.sd-snap-btn.is-offline {
+  opacity: 0.45;
+}
+
+.sd-spinner {
+  width: 14px;
+  height: 14px;
   border-radius: 9999px;
+  border: 2px solid var(--sd-border);
+  border-top-color: var(--sd-fg);
+  animation: sd-spin 750ms linear infinite;
   display: block;
 }
 
-.sd-dot-ready {
-  background: var(--sd-ok);
-}
-
-.sd-dot-listening {
-  background: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
-}
-
-.sd-dot-working {
-  background: var(--sd-warn);
-}
-
-.sd-dot-paused {
-  background: var(--sd-err);
-}
-
-.sd-dot-offline {
-  background: var(--sd-muted);
+@keyframes sd-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .sd-input-form {

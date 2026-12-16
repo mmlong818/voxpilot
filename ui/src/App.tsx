@@ -183,7 +183,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.16",
+    appVersion: "0.3.17",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,

@@ -2,6 +2,9 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.17] — 2026-12-16 (Dock Left Icon Polish)
+- **Removed Misleading Red Status Dot (`SkydiveDock.tsx`, `app.css`)**: Replaced the colored status dot on the left of the floating pill (which turned solid red after pausing/stopping and resembled a recording or close/error button) with a clear **dock-alignment icon** reflecting the current top-left / top-center / top-right snap position, plus a subtle monochrome spinner while AI is actively working.
+
 ## [v0.3.16] — 2026-12-16 (UI Declutter & Built-in Usage Guide)
 - **Built-in Interactive Usage Guide (`使用指南`)**: Added a dedicated **`?`** button right on the top floating pill (and the first tab in Settings) presenting shortcuts (`Ctrl + Space`, `Ctrl + D`, `Esc × 2`), 1-click try-it examples (Calculator test, Instant app launch, Point & Speak tip, Clean Browser), plain-Chinese explanations & 1-click switching for all 3 modes (`代操作` / `只指路` / `后台`), and a shortcut to re-run the 3-step onboarding wizard.
 - **Cleaner Floating Pill (`SkydiveDock.tsx`)**: Hid the redundant default `代操作` badge on the floating pill to give the command bar generous breathing room (special modes `只指路` / `后台` / `演练` and active Soft-Sandbox `🔒 <App> ×` locks still appear clearly when active), and added a subtle blue update indicator dot on `⚙` that lands straight on **「模型与更新」** when a new release is ready.
