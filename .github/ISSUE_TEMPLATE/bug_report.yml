@@ -1,0 +1,36 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in VoxPilot
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: VoxPilot Version / 版本号
+      placeholder: "e.g. v0.3.9"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System / 操作系统
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 发生了什么问题？
+      placeholder: Describe what you said or typed, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostic Log / 诊断日志（可选，可在 设置 → 记录 → 复制诊断日志 获取）
+      description: Please make sure no API keys or personal info are included.
+      render: text

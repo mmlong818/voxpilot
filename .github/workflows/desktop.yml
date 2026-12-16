@@ -1,0 +1,69 @@
+name: VoxPilot Multi-Platform CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python-tests:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[win,dev]"
+      - name: Run Python test suite
+        run: python -m pytest
+
+  ui-web-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci || npm install
+      - run: npm test
+      - run: npm run build
+
+  desktop-rust-core:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test voxpilot-desktop-core
+        run: cargo test --manifest-path desktop/crates/voxpilot-desktop-core/Cargo.toml
+      - name: Test clients/windows native backends
+        run: cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows
+
+  windows-desktop-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build shared UI bundle
+        working-directory: ui
+        run: |
+          npm install
+          npm run build
+      - name: Build native Windows client binary
+        run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows
+      - name: Check Tauri v2 Windows desktop shell
+        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml

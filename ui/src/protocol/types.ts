@@ -1,0 +1,258 @@
+/**
+ * VoxPilot / Freefall client-brain wire protocol v1 types.
+ * Strictly aligned with `protocol/freefall-protocol.v1.json`.
+ */
+
+export type SessionMode = "dry-run" | "background" | "drive" | "guide";
+
+export type MouseSpeed = "deliberate" | "balanced" | "fast";
+
+export type ModelSpeed = "default" | "fastest";
+
+export type KeepFocusMode = "automatic" | "always" | "never";
+
+export type DockPosition = "left" | "center" | "right";
+
+export interface SessionPreferences {
+  mode: SessionMode;
+  custom_instructions: string;
+  mouse_speed: MouseSpeed;
+  model_speed: ModelSpeed;
+  keep_focus: KeepFocusMode;
+  confirmations: boolean;
+}
+
+export type CaptureScope = "screen" | "app";
+
+export type SafetyOutcome = "allow" | "confirm" | "block";
+
+export type TaskState = "active" | "queued" | "done" | "stopped";
+
+export type NackScope = "user-input" | "escape" | "permission";
+
+export interface DisplayInfo {
+  id: number;
+  width_pt: number;
+  height_pt: number;
+  scale: number;
+  origin: [number, number];
+}
+
+export interface SessionCreateData {
+  client?: string;
+  displays?: DisplayInfo[];
+  modes: SessionMode[];
+  mode: SessionMode;
+  input_backend?: string;
+  target_app?: string | null;
+  capabilities?: string[];
+  drive_consent?: boolean;
+  capture?: CaptureScope;
+  confirmations?: boolean;
+  custom_instructions?: string;
+  mouse_speed?: MouseSpeed;
+  model_speed?: ModelSpeed;
+  keep_focus?: KeepFocusMode;
+}
+
+export interface InputTextAppendData {
+  text: string;
+}
+
+export interface CommandResultItem {
+  cmd_id: string;
+  ok: boolean;
+  at?: number;
+  error?: string | null;
+  capture_to_ready_ms?: number | null;
+  exec_ms?: number | null;
+  observed?: Record<string, unknown>;
+}
+
+export interface CommandResultsData {
+  results: CommandResultItem[];
+}
+
+export interface InputNackData {
+  scope: NackScope;
+  cmd_ids: string[];
+  released: string[];
+}
+
+export interface TaskActionData {
+  task_id: number | string;
+}
+
+export interface ConfirmReplyData {
+  confirm_id: string;
+  approved: boolean;
+}
+
+export interface ClientStateData {
+  held: string[];
+  frontmost_app?: string | null;
+  pointer: { x: number; y: number };
+  drive_consent?: boolean;
+  ax_focus?: { role: string; title: string };
+}
+
+export interface FrameMetaData {
+  seq: number;
+  width?: number;
+  height?: number;
+  display?: number;
+  scale?: number;
+  changed_rect?: number[];
+  region?: [number, number, number, number];
+  windows?: number;
+}
+
+export interface LiveStartData {
+  provider?: string | null;
+}
+
+export interface SessionCreatedData {
+  session: string;
+  brain: string;
+  provider?: string | null;
+  decider?: string | null;
+  preferences?: SessionPreferences;
+}
+
+export interface LabelUpdatedData {
+  label: string;
+  detail?: string;
+}
+
+export interface WireCommand {
+  cmd_id: string;
+  line: string;
+  seq?: number;
+  frame_seq?: number;
+  mode?: SessionMode;
+  mouse_speed?: MouseSpeed;
+  capture_to_ready_ms?: number | null;
+  target?: { x: number; y: number; display?: number };
+  element?: { table: string; n: number };
+}
+
+export interface CommandsData {
+  cmds: WireCommand[];
+  turn?: string;
+  frame_seq?: number;
+}
+
+export interface SafetyEventData {
+  cmd_id: string;
+  risk?: number | null;
+  outcome?: SafetyOutcome;
+  reason?: string | null;
+}
+
+export interface ConfirmRequestData {
+  confirm_id: string;
+  cmd_id?: string | null;
+  summary: string;
+  countdown_s: number;
+}
+
+export interface InkDrawData {
+  shape: "circle" | "rect" | "arrow" | "line" | "text" | "clear";
+  params: Record<string, unknown>;
+  color?: string;
+  ttl_ms?: number;
+}
+
+export interface SayData {
+  text: string;
+}
+
+export interface TaskUpdatedData {
+  task_id: number | string;
+  state: TaskState;
+  title: string;
+  notes?: string[] | string;
+}
+
+export interface ClockReportData {
+  cmd_id: string;
+  obs?: number | null;
+  net?: number | null;
+  inf?: number | null;
+  line?: number | null;
+  disp?: number | null;
+  app?: number | null;
+  fb?: number | null;
+}
+
+export interface ErrorData {
+  code: string;
+  message: string;
+}
+
+export interface LiveStateData {
+  on: boolean;
+  provider?: string | null;
+  fps?: number | null;
+  audio_rate?: number;
+  error?: string;
+}
+
+export interface LiveTranscriptData {
+  role: "user" | "agent";
+  text: string;
+  final?: boolean;
+}
+
+export interface LiveActivityData {
+  who: "user" | "agent";
+  active: boolean;
+  interrupted?: boolean;
+}
+
+export type ClientEvent =
+  | { type: "session.create"; data: SessionCreateData }
+  | { type: "session.preferences"; data: Partial<SessionPreferences> }
+  | { type: "session.reset_memory"; data: Record<string, never> }
+  | { type: "input.text.append"; data: InputTextAppendData }
+  | { type: "input.audio.end"; data: Record<string, never> }
+  | { type: "computer.command.results"; data: CommandResultsData }
+  | { type: "computer.input.nack"; data: InputNackData }
+  | { type: "task.activate"; data: TaskActionData }
+  | { type: "task.dismiss"; data: TaskActionData }
+  | { type: "task.finish"; data: TaskActionData }
+  | { type: "confirm.reply"; data: ConfirmReplyData }
+  | { type: "client.state"; data: ClientStateData }
+  | { type: "media.frame.meta"; data: FrameMetaData }
+  | { type: "live.start"; data: LiveStartData }
+  | { type: "live.stop"; data: Record<string, never> };
+
+export interface BrainEnvelope<TType extends string = string, TData = Record<string, unknown>> {
+  type: TType;
+  id: string;
+  session: string | null;
+  ts: number;
+  data: TData;
+}
+
+export type BrainEvent =
+  | BrainEnvelope<"session.created", SessionCreatedData>
+  | BrainEnvelope<"session.preferences.updated", SessionPreferences>
+  | BrainEnvelope<"session.memory.reset", { ok: boolean }>
+  | BrainEnvelope<"computer.label.updated", LabelUpdatedData>
+  | BrainEnvelope<"computer.commands", CommandsData>
+  | BrainEnvelope<"computer.command.results", CommandResultsData>
+  | BrainEnvelope<"computer.safety.started", SafetyEventData>
+  | BrainEnvelope<"computer.safety.finished", SafetyEventData>
+  | BrainEnvelope<"confirm.request", ConfirmRequestData>
+  | BrainEnvelope<"ink.draw", InkDrawData>
+  | BrainEnvelope<"say", SayData>
+  | BrainEnvelope<"task.updated", TaskUpdatedData>
+  | BrainEnvelope<"clock.report", ClockReportData>
+  | BrainEnvelope<"error", ErrorData>
+  | BrainEnvelope<"live.state", LiveStateData>
+  | BrainEnvelope<"live.transcript", LiveTranscriptData>
+  | BrainEnvelope<"live.activity", LiveActivityData>
+  | BrainEnvelope<"ax.query", { query_id: string; app?: string | null }>;
+
+export const DEFAULT_BRAIN_URL = "ws://127.0.0.1:8765/v1/session";

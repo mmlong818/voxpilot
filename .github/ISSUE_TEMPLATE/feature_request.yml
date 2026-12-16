@@ -1,0 +1,19 @@
+name: Feature Request / 功能建议
+description: Suggest a new capability or improvement for VoxPilot
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve? / 想解决什么场景或痛点？
+      placeholder: Describe the workflow or pain point.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution / 期望的做法或效果
+      placeholder: Describe how you'd like VoxPilot to behave.
+    validations:
+      required: false

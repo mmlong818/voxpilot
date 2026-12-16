@@ -1,0 +1,224 @@
+name: Release Windows Desktop Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build onedir Windows Brain (fast startup + incremental delta friendly)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[win]" pyinstaller
+          pyinstaller `
+            --onedir `
+            --name voxpilot-brain `
+            --collect-submodules freefall `
+            --collect-submodules websockets `
+            --collect-submodules python_socks `
+            --collect-submodules PIL `
+            --collect-submodules httpx `
+            --collect-submodules httpcore `
+            --collect-submodules anyio `
+            --collect-submodules mss `
+            --collect-submodules msgpack `
+            --collect-data certifi `
+            scripts/brain_entry.py
+          # Stage unpacked freefall source beside the binary so future delta patches
+          # only ship tiny changed .py files (~50 KB) instead of the 24 MB runtime.
+          New-Item -ItemType Directory -Force -Path dist/voxpilot-brain/app_src | Out-Null
+          Copy-Item -Recurse -Force src/freefall dist/voxpilot-brain/app_src/freefall
+          Get-ChildItem -Recurse -Directory -Filter "__pycache__" dist/voxpilot-brain/app_src | Remove-Item -Recurse -Force
+
+      - name: Smoke-test onedir voxpilot-brain.exe (Tauri Origin, --host-exec, scroll & open)
+        shell: pwsh
+        run: |
+          .\dist\voxpilot-brain\voxpilot-brain.exe --help | Out-Null
+          $proc = Start-Process -FilePath ".\dist\voxpilot-brain\voxpilot-brain.exe" `
+            -ArgumentList "serve","--host","127.0.0.1","--port","18765","--provider","fake:demo","--decider","local","--host-exec","--allow-origin","http://tauri.localhost" `
+            -PassThru -NoNewWindow
+          try {
+            python -c @"
+          import asyncio, json, time, websockets
+
+          async def check():
+              deadline = time.time() + 20
+              last_err = None
+              while time.time() < deadline:
+                  try:
+                      async with websockets.connect(
+                          "ws://127.0.0.1:18765/v1/session",
+                          origin="http://tauri.localhost",
+                      ) as ws:
+                          await ws.send(json.dumps({
+                              "type": "session.create",
+                              "data": {
+                                  "mode": "drive",
+                                  "modes": ["drive", "guide", "dry-run"],
+                                  "drive_consent": True,
+                              },
+                          }))
+                          msg = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                          assert msg["type"] == "session.created", msg
+
+                          # 1. Verify instant scroll command
+                          await ws.send(json.dumps({
+                              "type": "input.text.append",
+                              "data": {"text": "向下滚动"},
+                          }))
+                          got_scroll = False
+                          for _ in range(10):
+                              ev = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                              if ev["type"] == "say":
+                                  print("HOST-EXEC SCROLL OK:", ascii(ev["data"]))
+                                  got_scroll = True
+                                  break
+                          assert got_scroll, "Missing say event after scroll"
+
+                          # 2. Verify open command (must never fail with empty app name!)
+                          await ws.send(json.dumps({
+                              "type": "input.text.append",
+                              "data": {"text": "打开记事本"},
+                          }))
+                          got_open = False
+                          for _ in range(12):
+                              ev = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                              if ev["type"] == "error":
+                                  raise AssertionError(f"open failed: {ev['data']}")
+                              if ev["type"] == "say":
+                                  print("HOST-EXEC OPEN OK:", ascii(ev["data"]))
+                                  got_open = True
+                                  break
+                          assert got_open, "Missing say event after open"
+                          return
+                  except Exception as exc:
+                      last_err = exc
+                      await asyncio.sleep(0.4)
+              raise RuntimeError(f"voxpilot-brain.exe failed smoke check: {type(last_err).__name__}: {last_err}")
+
+          asyncio.run(check())
+          "@
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+            Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Build shared Web/Desktop UI bundle
+        working-directory: ui
+        run: |
+          npm ci || npm install
+          npm test
+          npm run build
+
+      - name: Build native Windows Rust worker (freefall-windows.exe)
+        run: cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-windows
+
+      - name: Stage bundled onedir Brain & Native Worker into Tauri resources
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force desktop/src-tauri/resources -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path desktop/src-tauri/resources | Out-Null
+          Copy-Item -Recurse -Force dist/voxpilot-brain desktop/src-tauri/resources/brain
+          Copy-Item clients/target/release/freefall-windows.exe desktop/src-tauri/resources/freefall-windows.exe -Force
+          Get-ChildItem desktop/src-tauri/resources
+
+      - name: Build all-in-one Tauri v2 Windows installers (.msi & .exe)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop/src-tauri
+          tagName: ${{ github.ref_name }}
+          releaseName: "VoxPilot ${{ github.ref_name }} (Windows 全量一体安装包 + 增量升级支持)"
+          releaseBody: |
+            ## VoxPilot Windows 全量一体安装程序（内置大脑 · 极速启动 · 支持增量升级）
+
+            已将独立大脑（`resources/brain/voxpilot-brain.exe`）与 Windows 原生执行引擎（`freefall-windows.exe`）全部打包在内，**无需安装 Python、无需敲任何命令行**。
+
+            ### 快速开始与增量更新
+            1. 首次安装或从旧版升级时，在下方 Assets 中下载 **`.exe`（推荐，双击下一步即可安装）** 或在旧版应用内点击「检查更新 → 一键升级」。
+            2. 自 `v0.3.7` 起，每次发布新版本都会自动附带**文件级增量更新包**（`VoxPilot_delta_from_...zip`），只下载改动文件并逐文件校验 SHA-256，省去约 85%～99% 下载流量并在 1～2 秒内完成升级重启。
+            3. 日常快捷键：`Ctrl + Space` 呼出/收起顶部浮条，`Ctrl + D` 切换语音与打字，**连按两次 `Esc`** 随时急停。
+          releaseDraft: false
+          prerelease: false
+
+      - name: Generate and upload update-manifest.json & incremental delta zip
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart("v")
+          $outDir = "dist/delta"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          # Find the most recent previous release that published an update-manifest.json.
+          $prevManifest = ""
+          $releases = gh release list --limit 8 --json tagName --jq '.[].tagName'
+          foreach ($relTag in $releases) {
+            if ($relTag -and $relTag -ne $tag) {
+              $cand = Join-Path $outDir "prev-manifest.json"
+              Remove-Item -Force $cand -ErrorAction SilentlyContinue
+              gh release download $relTag -p "update-manifest.json" -O $cand 2>$null
+              if ($LASTEXITCODE -eq 0 -and (Test-Path $cand)) {
+                $prevManifest = $cand
+                Write-Host "Found previous manifest from $relTag"
+                break
+              }
+            }
+          }
+
+          # Locate built Tauri desktop executable (VoxPilot.exe or voxpilot-desktop.exe).
+          $appExe = Get-ChildItem desktop/src-tauri/target/release -Filter "*.exe" |
+            Where-Object { $_.Name -in @("VoxPilot.exe", "voxpilot-desktop.exe") } |
+            Select-Object -First 1
+          if (-not $appExe) {
+            throw "Could not locate built Tauri desktop executable in desktop/src-tauri/target/release"
+          }
+          Write-Host "Using built Tauri desktop executable: $($appExe.Name)"
+
+          $pyArgs = @(
+            "scripts/build_delta_release.py",
+            "--version", $ver,
+            "--app-exe", $appExe.FullName,
+            "--resources-dir", "desktop/src-tauri/resources",
+            "--out-dir", $outDir
+          )
+          if ($prevManifest) {
+            $pyArgs += @("--prev-manifest", $prevManifest)
+          }
+          python @pyArgs
+
+          $uploadFiles = @((Join-Path $outDir "update-manifest.json"))
+          $deltaZip = Get-ChildItem $outDir -Filter "VoxPilot_delta_from_*_to_*.zip" | Select-Object -First 1
+          if ($deltaZip) {
+            $uploadFiles += $deltaZip.FullName
+          }
+          gh release upload $tag @uploadFiles --clobber
+
+      - name: Upload native worker binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: voxpilot-windows-native-worker
+          path: clients/target/release/freefall-windows.exe

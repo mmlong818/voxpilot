@@ -1,0 +1,170 @@
+<div align="center">
+
+# VoxPilot
+
+**OpenAI Skydive 的开源平替（专注 Windows 桌面开箱即用，兼顾 macOS）。**
+
+张口说话或打字，VoxPilot 就能看懂屏幕、帮你打开软件、点击、输入和执行多步任务；只要你动一下鼠标或敲一下键盘，控制权立刻秒还给你。
+
+<p>
+  <a href="README.md">English</a> | <strong>简体中文</strong>
+</p>
+
+<p>
+  <a href="https://github.com/mmlong818/voxpilot/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/mmlong818/voxpilot?color=2563eb&style=flat-square"></a>
+  <a href="LICENSE"><img alt="MIT 开源协议" src="https://img.shields.io/badge/license-MIT-16a34a?style=flat-square"></a>
+  <img alt="支持平台" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20macOS-111827?style=flat-square">
+  <img alt="实测模型" src="https://img.shields.io/badge/实测模型-仅%20OpenAI%20GPT-f59e0b?style=flat-square">
+</p>
+
+</div>
+
+> **模型测试范围说明（请留意）**
+>
+> **本项目目前仅使用官方 OpenAI GPT 系列模型进行了真实端到端测试**（官方 OpenAI API Key 下的 `gpt-6.1-terra` 与 `gpt-realtime-2.1`）。
+> 代码中保留的其余模型适配器（Claude、Gemini、OpenRouter、Ollama、LM Studio、vLLM 等）均继承自上游项目，**作者本人尚未进行实机测试**，欢迎社区同学自测并提交反馈或 PR！
+
+---
+
+## 项目来源
+
+本项目基于开源 MIT 项目 **[walidboulanouar/freefall](https://github.com/walidboulanouar/freefall)** 进行深度二次开发（Windows 底层键码与 `SendInput` 规范同时参考了 MIT 项目 **[aievolutionpl/Voice-control-agent](https://github.com/aievolutionpl/Voice-control-agent)**）。
+
+完整的上游版权声明与 MIT 许可条款请见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+---
+
+## 在原项目之上做的二次开发
+
+原项目 `freefall` 的核心定位偏 macOS 与命令行使用；**VoxPilot** 在此基础上进行了大量面向普通 Windows 用户的工程化二次开发，将其打造成真正开箱即用的 **OpenAI Skydive 开源平替**：
+
+1. **Windows 全面适配 + 23 MB 一体化安装程序（无需 Python 环境）**
+   - 完整补齐 Windows 底层能力：PerMonitorV2 多屏高分屏 DPI 坐标对齐、Win32 `SendInput` 键鼠注入（含 `OUR_TAG` 自标记防误触发）、只读 `WH_KEYBOARD_LL` / `WH_MOUSE_LL` 人工抢占与双击 `Esc` 急停钩子、Windows UI Automation（`IUIAutomation`）控件操作，以及原生 Rust 执行引擎（`clients/windows/`）。
+   - 使用 **Tauri v2 + `--onedir` 目录化内置大脑** 打包为双击即可安装的 `.exe` / `.msi` 安装包，普通用户**无需装 Python、无需敲任何命令**。
+2. **对齐 Skydive 体验的极简悬浮条、3 步引导与自动消隐浮层**
+   - 顶部居中半透明悬浮胶囊（`Ctrl + Space` 随时呼出/收起）、实时语音波形、打字与语音一键切换（`Ctrl + D`）、可自定义回复气泡配色与字号、首次打开即走 **3 步中文引导**。
+   - 透明点击穿透标注层严格按 `ttl_ms` 自动过期消失，并在任务结束、急停或断连时立即清屏，避免画面残留。
+3. **启动自动建立「本机应用与能力镜像」**
+   - 启动时自动索引 Windows 注册表、开始菜单快捷方式、微软商店 UWP 应用与中文常用别名，说「打开计算器」「打开记事本」「打开微信」毫秒级直达，不再靠视觉满屏找图标。
+4. **针对官方 OpenAI `GPT-6.1 Terra` + `GPT-Realtime-2.1` 深度调优**
+   - `OpenAIResponses` 持久 HTTP/TLS 连接池复用与启动预热、`reasoning.effort` 极速/标准思考档位切换、实时音视频看屏通话中支持打字插话纠偏，以及 64 位安全的 Windows UAC 管理员提权窗口检测。
+5. **安全护栏与诊断体验升级**
+   - **Windows 截屏「隐身护盾」（`WDA_EXCLUDEFROMCAPTURE`）**：默认在 AI 截屏中自动隐藏 VoxPilot 自身浮条与标注层，防止挡画面或误点自身（你自己肉眼仍清晰可见，设置中可一键开关）。
+   - **卡死 / 原地连点自动熔断（`LoopGuard`）**：连续 3 次操作画面无变化自动暂停并提醒接手，避免死循环白烧 API 额度。
+   - **分软件专属规则 + 最近任务诊断小账本**：在设置里可视化配置分软件安全规则；在 `⚙ → 记录` 中支持按「全部 / 动作 / 报错」筛选、持久化留存与一键复制诊断日志。
+   - **0ms 中英文免模型即时指令**：滚动、切换/新建标签页、刷新、复制/粘贴、撤销、缩放、打开常用软件等本地毫秒级直达。
+6. **应用内文件级增量自动更新**
+   - CI 自动生成文件级 SHA-256 清单 `update-manifest.json` 与增量包 `VoxPilot_delta_from_<旧版>_to_<新版>.zip`；客户端校验防路径穿越与逐文件 SHA-256 后 1～2 秒静默覆盖重启（只读目录自动回退完整安装包）。
+7. **跨平台 Web 控制台与手机 PWA 远程配对**
+   - 同一套 React + TypeScript 前端（`ui/`）复用在桌面端、浏览器和手机 PWA，采用 `Sec-WebSocket-Protocol` 安全鉴权，支持远程遥控与高危操作审批。
+
+---
+
+## 如何部署与运行
+
+### 方式一：Windows 普通用户一键部署（推荐，零代码）
+
+1. 前往 [GitHub Releases 最新版本页](https://github.com/mmlong818/voxpilot/releases/latest) 下载 **`VoxPilot_<版本号>_x64-setup.exe`**（推荐）或 **`.msi`**。
+2. 双击完成安装。
+3. 跟着 **3 步引导** 填入你的 **官方 OpenAI API Key**（加密存入 Windows 凭据管理器，绝不写明文日志），授权麦克风即可直接说「打开计算器」或「向下滚动」。
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Ctrl + Space` | 呼出 / 隐藏顶部悬浮条 |
+| `Ctrl + D` | 语音模式与打字输入一键切换 |
+| 1 秒内连按两次 `Esc` | 立即急停并释放所有按键 |
+| 移动鼠标或按键 | 立即人工接管，AI 自动让路 |
+
+---
+
+### 方式二：本地源码部署与开发运行
+
+#### 环境准备
+- Python **3.11 / 3.12**
+- Node.js **22+**（构建与运行 `ui/` 前端）
+- Rust stable 工具链（构建 `desktop/` 桌面壳与 `clients/windows/` 原生引擎）
+
+#### 1）启动 Python 大脑服务
+
+```powershell
+# Windows (PowerShell)
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[win,voice,dev]"
+
+# 运行系统体检与全量离线单元测试
+.\.venv\Scripts\voxpilot.exe doctor
+.\.venv\Scripts\python.exe -m pytest
+
+# 配置官方 OpenAI Key 并启动本地大脑服务
+$env:OPENAI_API_KEY = "sk-..."
+.\.venv\Scripts\voxpilot.exe serve --host 127.0.0.1 --port 8765 --host-exec
+```
+
+```bash
+# macOS / Linux（离线单测与开发）
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest
+```
+
+#### 2）启动共享前端控制台（`ui/`）
+
+```bash
+cd ui
+npm ci
+npm test
+npm run dev      # 默认访问 http://127.0.0.1:5173
+```
+
+---
+
+### 方式三：自行打包 Windows 安装包 / GitHub Actions 云端发布
+
+#### A. 本机 Windows 打包
+
+```powershell
+# 1. 打包目录化（--onedir）Python 大脑并放入 app_src 源码目录
+python -m pip install -e ".[win]" pyinstaller
+pyinstaller --onedir --name voxpilot-brain --collect-submodules freefall --collect-submodules websockets --collect-submodules python_socks --collect-submodules PIL --collect-submodules httpx --collect-submodules httpcore --collect-submodules anyio --collect-submodules mss --collect-submodules msgpack --collect-data certifi scripts/brain_entry.py
+New-Item -ItemType Directory -Force -Path dist/voxpilot-brain/app_src | Out-Null
+Copy-Item -Recurse -Force src/freefall dist/voxpilot-brain/app_src/freefall
+
+# 2. 编译 Windows 原生 Rust 执行引擎
+cargo build --release --manifest-path clients/Cargo.toml -p freefall-windows
+
+# 3. 汇总资源并构建 Tauri v2 .exe / .msi 安装包
+New-Item -ItemType Directory -Force -Path desktop/src-tauri/resources | Out-Null
+Copy-Item -Recurse -Force dist/voxpilot-brain desktop/src-tauri/resources/brain
+Copy-Item -Force clients/target/release/freefall-windows.exe desktop/src-tauri/resources/freefall-windows.exe
+cd desktop/src-tauri
+cargo tauri build
+```
+
+#### B. 使用自带 GitHub Actions 自动打包发布（推荐）
+
+Fork 仓库后，只需推送一个 `v*` 版本标签：
+
+```bash
+git tag -a v0.4.0 -m "Release v0.4.0"
+git push origin v0.4.0
+```
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动完成 Windows 大脑编译、实机冒烟测试、`.exe`/`.msi` 打包、`update-manifest.json` 与增量差分包生成，并自动发布到 GitHub Releases。
+
+---
+
+### 方式四：局域网 / 手机 PWA 远程遥控部署（可选）
+
+```powershell
+.\.venv\Scripts\voxpilot.exe serve --host 0.0.0.0 --port 8765 --generate-token --web-origin https://your-ui-host
+```
+
+在手机或另一台电脑浏览器打开生成的配对链接即可远程语音控屏（Token 仅通过 `#fragment` 传入并在加载后立即清除地址栏，WebSocket 使用 `Sec-WebSocket-Protocol` 子协议鉴权）。
+
+---
+
+## 隐私、安全与开源协议
+
+- **零遥测**：无任何埋点、无账号体系、无后台上报；诊断日志仅保存在本地。
+- **系统凭据加密**：API Key 存入 Windows 凭据管理器，不落明文、不进日志；UIA/AX 严格跳过密码输入框。
+- **开源协议**：本项目基于 **MIT License** 开源，详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。更多贡献规范与更新记录见 [CONTRIBUTING.md](CONTRIBUTING.md)、[SECURITY.md](SECURITY.md) 与 [CHANGELOG.md](CHANGELOG.md)。

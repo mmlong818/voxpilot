@@ -1,0 +1,25 @@
+[package]
+name = "voxpilot-desktop"
+version = "0.3.10"
+description = "VoxPilot cross-platform desktop client (Tauri v2)"
+authors = ["mmlong818"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "voxpilot_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+voxpilot-desktop-core = { path = "../crates/voxpilot-desktop-core" }
+zip = { version = "2", default-features = false, features = ["deflate"] }

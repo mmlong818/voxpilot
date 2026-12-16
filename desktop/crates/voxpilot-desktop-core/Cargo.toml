@@ -1,0 +1,13 @@
+[package]
+name = "voxpilot-desktop-core"
+version = "0.3.10"
+edition = "2021"
+license = "MIT"
+description = "Cross-platform Rust core for VoxPilot desktop client (Brain lifecycle, credential vault, runtime config)"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials"] }

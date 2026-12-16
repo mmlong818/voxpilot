@@ -1,0 +1,1154 @@
+import React, { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { parsePairingFromLocation } from "./bridge/pairing";
+import {
+  addAppNote,
+  checkForUpdate,
+  deleteApiKey,
+  deleteUpdateToken,
+  detectPlatform,
+  downloadAndInstallUpdate,
+  getBrainStatus,
+  getNativeAgentStatus,
+  getRuntimeInfo,
+  getUpdateProgress,
+  hasCompletedOnboarding,
+  hasUpdateToken,
+  listAppNotes,
+  listSavedKeys,
+  loadStoredPrefs,
+  loadStoredTimeline,
+  openReleasesPage,
+  openTokenCreatePage,
+  removeAppNote,
+  saveApiKey,
+  saveStoredPrefs,
+  saveStoredTimeline,
+  saveUpdateToken,
+  setCaptureShield,
+  setCompactWindow,
+  setOnboardingCompleted,
+  snapDockPosition,
+  startLocalBrain,
+  startNativeAgent,
+  stopLocalBrain,
+  stopNativeAgent,
+  syncOverlayWindow,
+  type AppNoteEntry,
+  type BrainProcessStatus,
+  type NativeAgentStatus,
+  type OverlaySyncPayload,
+  type ReplyBubbleSize,
+  type ReplyBubbleStyle,
+  type RuntimeInfo,
+  type SavedKeyStatus,
+  type UpdateCheckResult,
+  type UpdateDownloadProgress,
+} from "./bridge/platform";
+import { OverlayCanvas } from "./components/OverlayCanvas";
+import { SkydiveDock } from "./components/SkydiveDock";
+import { SkydiveOnboarding } from "./components/SkydiveOnboarding";
+import { SkydiveSettings } from "./components/SkydiveSettings";
+import { INSTANT_PRESETS } from "./data/instantPresets";
+import { VoxPilotClient } from "./protocol/client";
+import { float32ToPcm16_24k } from "./protocol/media";
+import {
+  DEFAULT_BRAIN_URL,
+  type BrainEvent,
+  type DockPosition,
+  type SessionMode,
+  type SessionPreferences,
+} from "./protocol/types";
+import { createInitialState, sessionReducer, type TimelineEntry } from "./state/sessionReducer";
+
+async function createSyntheticJpeg(width = 640, height = 360): Promise<Uint8Array | null> {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.fillStyle = "#f5f5f4";
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = "#111827";
+  ctx.font = "600 20px sans-serif";
+  ctx.fillText("VoxPilot Preview Frame", 36, 64);
+  return new Promise((resolve) => {
+    canvas.toBlob(
+      async (blob) => {
+        if (!blob) return resolve(null);
+        resolve(new Uint8Array(await blob.arrayBuffer()));
+      },
+      "image/jpeg",
+      0.7,
+    );
+  });
+}
+
+function readInitialPairing(): { brainUrl: string; token: string; isOverlayWindow: boolean } {
+  if (typeof window === "undefined") {
+    return { brainUrl: DEFAULT_BRAIN_URL, token: "", isOverlayWindow: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const isOverlayWindow = params.get("window") === "overlay";
+  const parsed = parsePairingFromLocation(window.location.search, window.location.hash);
+  if (parsed.token && window.history?.replaceState) {
+    const clean = `${window.location.pathname}${window.location.search}`;
+    window.history.replaceState(null, "", clean);
+  }
+  return {
+    brainUrl: parsed.brainUrl ?? DEFAULT_BRAIN_URL,
+    token: parsed.token ?? "",
+    isOverlayWindow,
+  };
+}
+
+const OVERLAY_CHANNEL_NAME = "voxpilot.overlay.sync";
+
+const TransparentOverlayView: React.FC = () => {
+  const [payload, setPayload] = useState<OverlaySyncPayload>({
+    inkShapes: [],
+    cursor: null,
+    mouseSpeed: "balanced",
+    reply: null,
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.transparent = "true";
+    const channel =
+      typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(OVERLAY_CHANNEL_NAME) : null;
+    if (channel) {
+      channel.onmessage = (ev) => {
+        if (ev.data && typeof ev.data === "object") {
+          setPayload(ev.data as OverlaySyncPayload);
+        }
+      };
+    }
+    return () => {
+      channel?.close();
+    };
+  }, []);
+
+  return (
+    <OverlayCanvas
+      fullscreen
+      inkShapes={payload.inkShapes}
+      cursor={payload.cursor}
+      mouseSpeed={payload.mouseSpeed}
+    />
+  );
+};
+
+export const App: React.FC = () => {
+  const initialPairing = useRef(readInitialPairing()).current;
+  if (initialPairing.isOverlayWindow) {
+    return <TransparentOverlayView />;
+  }
+
+  const stored = useRef(loadStoredPrefs()).current;
+  const initialMode: SessionMode = detectPlatform() === "desktop-tauri" ? "drive" : "dry-run";
+  const [state, dispatch] = useReducer(sessionReducer, initialMode, (mode: SessionMode) => {
+    const init = createInitialState(mode, loadStoredTimeline<TimelineEntry>());
+    return {
+      ...init,
+      preferences: {
+        ...init.preferences,
+        custom_instructions: stored.customInstructions,
+        model_speed: stored.modelSpeed,
+        mouse_speed: stored.mouseSpeed,
+        keep_focus: stored.keepFocus,
+      },
+    };
+  });
+
+  const [brainUrl, setBrainUrl] = useState(initialPairing.brainUrl);
+  const [remoteToken, setRemoteToken] = useState(initialPairing.token);
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [dockPosition, setDockPosition] = useState<DockPosition>(stored.dockPosition);
+  const [replyStyle, setReplyStyle] = useState<ReplyBubbleStyle>(stored.replyStyle);
+  const [replySize, setReplySize] = useState<ReplyBubbleSize>(stored.replySize);
+  const [captureShield, setCaptureShieldState] = useState<boolean>(stored.captureShield);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => !hasCompletedOnboarding());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [inputText, setInputText] = useState("");
+  const [recording, setRecording] = useState(false);
+  const [shareStream, setShareStream] = useState<MediaStream | null>(null);
+  const [frameCount, setFrameCount] = useState(0);
+  const [runtime, setRuntime] = useState<RuntimeInfo>({
+    platform: "web",
+    os: "web",
+    appVersion: "0.3.10",
+    supportsNativeBrain: false,
+    supportsNativeAgent: false,
+    supportsCredentialVault: false,
+    supportsCompactWindow: false,
+    supportsOverlayWindow: false,
+  });
+  const [brainProcess, setBrainProcess] = useState<BrainProcessStatus | null>(null);
+  const [nativeAgent, setNativeAgent] = useState<NativeAgentStatus | null>(null);
+  const [savedKeys, setSavedKeys] = useState<SavedKeyStatus[]>([]);
+  const [appNotes, setAppNotes] = useState<AppNoteEntry[]>([]);
+  const [updateTokenSaved, setUpdateTokenSaved] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  const clientRef = useRef<VoxPilotClient | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastEscRef = useRef<number>(0);
+  const shareTimerRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const liveMicModeRef = useRef<boolean>(false);
+  const speechRecRef = useRef<{ stop: () => void } | null>(null);
+  const sendCommandRef = useRef<(text: string) => Promise<void>>(async () => {});
+  const manualDisconnectRef = useRef<boolean>(false);
+  const brainBootAttemptedRef = useRef<boolean>(false);
+  const prefsRef = useRef<SessionPreferences>(state.preferences);
+  prefsRef.current = state.preferences;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    saveStoredTimeline(state.timeline);
+  }, [state.timeline]);
+
+  useEffect(() => {
+    let bgTimer: number | null = null;
+    void getRuntimeInfo().then(async (info) => {
+      setRuntime(info);
+      if (info.platform === "desktop-tauri") {
+        document.documentElement.dataset.transparent = "true";
+        void setCaptureShield(stored.captureShield);
+      }
+      if (info.supportsNativeBrain) {
+        try {
+          const st = await getBrainStatus();
+          setBrainProcess(st);
+        } catch {
+          // Non-fatal during initial boot.
+        }
+      }
+      if (info.supportsNativeAgent) {
+        void getNativeAgentStatus().then(setNativeAgent).catch(() => {});
+      }
+      void listSavedKeys().then(setSavedKeys).catch(() => {});
+      void listAppNotes().then(setAppNotes).catch(() => {});
+      if (info.supportsCredentialVault) {
+        try {
+          const saved = await hasUpdateToken();
+          setUpdateTokenSaved(saved);
+        } catch {
+          // Non-fatal.
+        }
+        bgTimer = window.setTimeout(() => {
+          void checkForUpdate()
+            .then((res) => {
+              setUpdateInfo(res);
+              if (res.updateAvailable) {
+                dispatch({
+                  type: "set_reply",
+                  text: `发现 VoxPilot 新版本 v${res.latestVersion}，点右侧 ⚙ 即可一键自动升级！`,
+                });
+              }
+            })
+            .catch(() => {});
+        }, 3500);
+      }
+    });
+    return () => {
+      if (bgTimer !== null) window.clearTimeout(bgTimer);
+    };
+  }, []);
+
+  // Keep Tauri floating dock compact when idle and expanded when Onboarding / Settings / Safety Review opens.
+  useEffect(() => {
+    if (!runtime.supportsCompactWindow) return;
+    const expanded = onboardingOpen || settingsOpen || Boolean(state.pendingConfirm);
+    void setCompactWindow(!expanded);
+  }, [runtime.supportsCompactWindow, onboardingOpen, settingsOpen, state.pendingConfirm]);
+
+  // Auto-expire ink annotations (e.g. blue #4285ff find circles with ttl_ms=900) so nothing lingers on screen.
+  useEffect(() => {
+    if (state.inkShapes.length === 0) return;
+    const now = Date.now();
+    let nextExpiry = Number.POSITIVE_INFINITY;
+    for (const shape of state.inkShapes) {
+      if (typeof shape._expiresAt === "number" && shape._expiresAt < nextExpiry) {
+        nextExpiry = shape._expiresAt;
+      }
+    }
+    if (!Number.isFinite(nextExpiry)) return;
+    const delay = Math.max(40, nextExpiry - now + 20);
+    const timer = window.setTimeout(() => {
+      dispatch({ type: "prune_expired_ink", now: Date.now() });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [state.inkShapes]);
+
+  // Auto-hide the AI cursor indicator shortly after the last coordinate action completes.
+  useEffect(() => {
+    if (!state.lastTarget) return;
+    const timer = window.setTimeout(() => {
+      dispatch({ type: "clear_cursor" });
+    }, 1600);
+    return () => window.clearTimeout(timer);
+  }, [state.lastTarget]);
+
+  // Sync ink annotations & AI cursor to the click-through overlay window.
+  useEffect(() => {
+    const visible = state.inkShapes.length > 0 || Boolean(state.lastTarget);
+    const payload: OverlaySyncPayload = {
+      inkShapes: state.inkShapes,
+      cursor: state.lastTarget,
+      mouseSpeed: state.preferences.mouse_speed,
+      reply: state.lastReply,
+    };
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel(OVERLAY_CHANNEL_NAME);
+      ch.postMessage(payload);
+      ch.close();
+    }
+    if (runtime.supportsOverlayWindow) {
+      void syncOverlayWindow(visible, payload);
+    }
+  }, [
+    runtime.supportsOverlayWindow,
+    state.inkShapes,
+    state.lastTarget,
+    state.preferences.mouse_speed,
+    state.lastReply,
+  ]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.srcObject = shareStream;
+    }
+  }, [shareStream]);
+
+  const stopRecording = useCallback(() => {
+    setRecording(false);
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // Ignore stop errors if already ended.
+      }
+      speechRecRef.current = null;
+      return;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    if (micStreamRef.current) {
+      for (const track of micStreamRef.current.getTracks()) track.stop();
+      micStreamRef.current = null;
+    }
+    if (liveMicModeRef.current) {
+      liveMicModeRef.current = false;
+      clientRef.current?.stopLive();
+    } else {
+      clientRef.current?.endAudio();
+    }
+  }, []);
+
+  const startRecording = useCallback(async () => {
+    const hasOpenAiKey = savedKeys.some((k) => k.saved && k.vendor === "openai");
+    const hasGeminiKey = savedKeys.some((k) => k.saved && k.vendor === "gemini");
+    const hasCloudLiveKey = hasOpenAiKey || hasGeminiKey;
+
+    // When no cloud realtime/STT key is configured, try built-in browser/WebView2 SpeechRecognition first.
+    if (!hasCloudLiveKey && typeof window !== "undefined") {
+      const w = window as unknown as {
+        SpeechRecognition?: new () => {
+          lang: string;
+          interimResults: boolean;
+          continuous: boolean;
+          onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: ((ev: { error?: string }) => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+        webkitSpeechRecognition?: new () => {
+          lang: string;
+          interimResults: boolean;
+          continuous: boolean;
+          onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: ((ev: { error?: string }) => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+      };
+      const SpeechCtor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+      if (SpeechCtor) {
+        try {
+          const rec = new SpeechCtor();
+          rec.lang = "zh-CN";
+          rec.interimResults = true;
+          rec.continuous = false;
+          let finalTranscript = "";
+          let latestTranscript = "";
+          rec.onresult = (ev) => {
+            let finals = "";
+            let interim = "";
+            for (let i = 0; i < ev.results.length; i += 1) {
+              const res = ev.results[i];
+              const chunk = res[0]?.transcript ?? "";
+              if (res.isFinal) {
+                finals += chunk;
+              } else {
+                interim += chunk;
+              }
+            }
+            finalTranscript = finals;
+            const shown = (finals + interim).trim();
+            latestTranscript = shown;
+            if (shown) setInputText(shown);
+          };
+          rec.onerror = (ev) => {
+            speechRecRef.current = null;
+            setRecording(false);
+            dispatch({
+              type: "set_reply",
+              text:
+                ev.error === "not-allowed"
+                  ? "麦克风权限被拒绝，请在 Windows 隐私设置中允许麦克风，或直接打字 / 按 Win+H 语音输入。"
+                  : "系统在线语音识别暂不可用，可配置 OpenAI 官方密钥开启 GPT 实时音视频控制。",
+            });
+          };
+          rec.onend = () => {
+            speechRecRef.current = null;
+            setRecording(false);
+            const spoken = (finalTranscript || latestTranscript).trim();
+            if (spoken) {
+              setInputText("");
+              dispatch({ type: "set_reply", text: `听到：${spoken}` });
+              void sendCommandRef.current(spoken);
+            }
+          };
+          speechRecRef.current = rec;
+          setRecording(true);
+          rec.start();
+          return;
+        } catch {
+          speechRecRef.current = null;
+        }
+      }
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      dispatch({
+        type: "set_reply",
+        text: "当前环境不支持麦克风录音，可直接输入文字指令或按 Win+H 系统语音输入。",
+      });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStreamRef.current = stream;
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      processor.onaudioprocess = (ev) => {
+        const samples = ev.inputBuffer.getChannelData(0);
+        const pcm16 = float32ToPcm16_24k(samples, ctx.sampleRate);
+        clientRef.current?.sendAudioChunk(pcm16);
+      };
+      source.connect(processor);
+      processor.connect(ctx.destination);
+      if (hasCloudLiveKey && state.connection === "connected") {
+        liveMicModeRef.current = true;
+        const preferredLive = hasOpenAiKey
+          ? "openai-realtime:gpt-realtime-2.1"
+          : "gemini-live:gemini-4-live";
+        clientRef.current?.startLive(preferredLive);
+        dispatch({
+          type: "set_reply",
+          text: hasOpenAiKey
+            ? "正在连接 OpenAI GPT 实时音视频看屏模式…"
+            : "正在连接 Gemini 实时音视频看屏模式…",
+        });
+      } else {
+        liveMicModeRef.current = false;
+      }
+      setRecording(true);
+    } catch (err) {
+      dispatch({
+        type: "set_reply",
+        text: err instanceof Error ? `无法访问麦克风：${err.message}` : "无法访问麦克风",
+      });
+    }
+  }, [savedKeys, state.connection]);
+
+  const handleToggleVoice = useCallback(() => {
+    if (recording || state.liveOn) {
+      stopRecording();
+    } else {
+      void startRecording();
+    }
+  }, [recording, state.liveOn, startRecording, stopRecording]);
+
+  const handleEmergencyStop = useCallback(() => {
+    if (recording || state.liveOn) stopRecording();
+    clientRef.current?.sendEmergencyStop("escape");
+    dispatch({ type: "clear_confirm" });
+    dispatch({ type: "clear_ink" });
+    dispatch({
+      type: "set_reply",
+      text: "已立即急停，控制权已完全归还给你。",
+    });
+  }, [recording, state.liveOn, stopRecording]);
+
+  // Global double-Esc emergency stop + Ctrl+D / Cmd+D voice-text switch (matching Skydive).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        const now = Date.now();
+        if (now - lastEscRef.current <= 1000) {
+          lastEscRef.current = 0;
+          handleEmergencyStop();
+        } else {
+          lastEscRef.current = now;
+          dispatch({ type: "clear_ink" });
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        if (recording || state.liveOn) {
+          stopRecording();
+          inputRef.current?.focus();
+        } else {
+          void startRecording();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleEmergencyStop, recording, state.liveOn, startRecording, stopRecording]);
+
+  const handleBrainEvent = useCallback((event: BrainEvent) => {
+    dispatch({ type: "brain_event", event });
+    if (event.type === "live.state" && !event.data.on && liveMicModeRef.current) {
+      liveMicModeRef.current = false;
+      setRecording(false);
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+      if (micStreamRef.current) {
+        for (const track of micStreamRef.current.getTracks()) track.stop();
+        micStreamRef.current = null;
+      }
+    }
+    if (event.type === "computer.commands" && prefsRef.current.mode === "dry-run") {
+      clientRef.current?.ackCommands(
+        event.data.cmds.map((cmd) => ({
+          cmd_id: cmd.cmd_id,
+          ok: true,
+          at: Date.now() / 1000,
+          observed: { via: "dry-run" },
+        })),
+      );
+    }
+  }, []);
+
+  const connect = useCallback(
+    (targetUrl: string, targetMode: SessionMode, targetToken = remoteToken) => {
+      clientRef.current?.disconnect();
+      const client = new VoxPilotClient({
+        onStatusChange: (status, detail) => {
+          dispatch({ type: "connection", status, detail });
+        },
+        onEvent: handleBrainEvent,
+      });
+      clientRef.current = client;
+      const p = prefsRef.current;
+      client.connect({
+        url: targetUrl,
+        mode: targetMode,
+        token: targetToken,
+        driveConsent: targetMode === "drive",
+        confirmations: p.confirmations,
+        customInstructions: p.custom_instructions,
+        mouseSpeed: p.mouse_speed,
+        modelSpeed: p.model_speed,
+        keepFocus: p.keep_focus,
+      });
+    },
+    [handleBrainEvent, remoteToken],
+  );
+
+  useEffect(() => {
+    connect(brainUrl, state.mode, remoteToken);
+    return () => {
+      clientRef.current?.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // On desktop, automatically wait for the bundled Brain to come up and reconnect cleanly.
+  useEffect(() => {
+    if (!runtime.supportsNativeBrain) return;
+    if (state.connection === "connected" || state.connection === "connecting") return;
+    if (manualDisconnectRef.current) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+      try {
+        let st = await getBrainStatus();
+        if (!st?.running && !brainBootAttemptedRef.current) {
+          brainBootAttemptedRef.current = true;
+          st = await startLocalBrain();
+        }
+        if (!cancelled) {
+          setBrainProcess(st);
+          connect(st?.url || brainUrl, prefsRef.current.mode, remoteToken);
+        }
+      } catch (err) {
+        if (!cancelled && err instanceof Error) {
+          dispatch({ type: "set_reply", text: `内置大脑启动失败：${err.message}` });
+        }
+      }
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [runtime.supportsNativeBrain, state.connection, brainUrl, remoteToken, connect]);
+
+  const handleUpdatePreferences = useCallback(
+    (patch: Partial<SessionPreferences>) => {
+      dispatch({ type: "preferences", patch });
+      const next = { ...prefsRef.current, ...patch };
+      saveStoredPrefs({
+        customInstructions: next.custom_instructions,
+        modelSpeed: next.model_speed,
+        mouseSpeed: next.mouse_speed,
+        keepFocus: next.keep_focus,
+        dockPosition,
+        replyStyle,
+        replySize,
+        captureShield,
+      });
+      if (state.connection === "connected") {
+        clientRef.current?.updatePreferences(patch);
+      }
+    },
+    [captureShield, dockPosition, replySize, replyStyle, state.connection],
+  );
+
+  const handleDockPositionChange = useCallback(
+    (pos: DockPosition) => {
+      setDockPosition(pos);
+      const p = prefsRef.current;
+      saveStoredPrefs({
+        customInstructions: p.custom_instructions,
+        modelSpeed: p.model_speed,
+        mouseSpeed: p.mouse_speed,
+        keepFocus: p.keep_focus,
+        dockPosition: pos,
+        replyStyle,
+        replySize,
+        captureShield,
+      });
+      void snapDockPosition(pos);
+    },
+    [captureShield, replySize, replyStyle],
+  );
+
+  const handleReplyStyleChange = useCallback(
+    (nextStyle: ReplyBubbleStyle) => {
+      setReplyStyle(nextStyle);
+      const p = prefsRef.current;
+      saveStoredPrefs({
+        customInstructions: p.custom_instructions,
+        modelSpeed: p.model_speed,
+        mouseSpeed: p.mouse_speed,
+        keepFocus: p.keep_focus,
+        dockPosition,
+        replyStyle: nextStyle,
+        replySize,
+        captureShield,
+      });
+    },
+    [captureShield, dockPosition, replySize],
+  );
+
+  const handleReplySizeChange = useCallback(
+    (nextSize: ReplyBubbleSize) => {
+      setReplySize(nextSize);
+      const p = prefsRef.current;
+      saveStoredPrefs({
+        customInstructions: p.custom_instructions,
+        modelSpeed: p.model_speed,
+        mouseSpeed: p.mouse_speed,
+        keepFocus: p.keep_focus,
+        dockPosition,
+        replyStyle,
+        replySize: nextSize,
+        captureShield,
+      });
+    },
+    [captureShield, dockPosition, replyStyle],
+  );
+
+  const handleCaptureShieldChange = useCallback(
+    (enabled: boolean) => {
+      setCaptureShieldState(enabled);
+      const p = prefsRef.current;
+      saveStoredPrefs({
+        customInstructions: p.custom_instructions,
+        modelSpeed: p.model_speed,
+        mouseSpeed: p.mouse_speed,
+        keepFocus: p.keep_focus,
+        dockPosition,
+        replyStyle,
+        replySize,
+        captureShield: enabled,
+      });
+      void setCaptureShield(enabled);
+    },
+    [dockPosition, replySize, replyStyle],
+  );
+
+  const handleCycleSnap = useCallback(() => {
+    const order: DockPosition[] = ["center", "left", "right"];
+    const next = order[(order.indexOf(dockPosition) + 1) % order.length];
+    handleDockPositionChange(next);
+  }, [dockPosition, handleDockPositionChange]);
+
+  const handleResetMemory = useCallback(() => {
+    clientRef.current?.resetMemory();
+    dispatch({ type: "clear_timeline" });
+    dispatch({ type: "set_reply", text: "已重置 VoxPilot 会话记忆。" });
+  }, []);
+
+  const sendCommand = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      if (!runtime.supportsNativeBrain && frameCount === 0 && state.connection === "connected") {
+        const jpeg = await createSyntheticJpeg();
+        if (jpeg) {
+          clientRef.current?.sendScreenFrame(jpeg, 640, 360, 1);
+          setFrameCount((n) => n + 1);
+        }
+      }
+      dispatch({ type: "user_sent", text: trimmed });
+      const ok = clientRef.current?.sendText(trimmed) ?? false;
+      if (!ok) {
+        dispatch({
+          type: "set_reply",
+          text: "尚未连接到 VoxPilot 大脑服务，请点右侧 ⚙ 检查连接或启动本地大脑。",
+        });
+      }
+    },
+    [frameCount, runtime.supportsNativeBrain, state.connection],
+  );
+  sendCommandRef.current = sendCommand;
+
+  const stopScreenShare = useCallback(() => {
+    if (shareTimerRef.current !== null) {
+      window.clearInterval(shareTimerRef.current);
+      shareTimerRef.current = null;
+    }
+    if (shareStream) {
+      for (const track of shareStream.getTracks()) track.stop();
+      setShareStream(null);
+    }
+  }, [shareStream]);
+
+  const startScreenShare = useCallback(async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      const jpeg = await createSyntheticJpeg();
+      if (jpeg && clientRef.current?.sendScreenFrame(jpeg, 640, 360, 1)) {
+        setFrameCount((n) => n + 1);
+      }
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 2, max: 4 } },
+        audio: false,
+      });
+      setShareStream(stream);
+      const track = stream.getVideoTracks()[0];
+      track.onended = () => stopScreenShare();
+
+      const video = document.createElement("video");
+      video.srcObject = stream;
+      video.muted = true;
+      await video.play();
+
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      shareTimerRef.current = window.setInterval(() => {
+        if (!ctx || video.videoWidth === 0) return;
+        const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          async (blob) => {
+            if (!blob) return;
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            if (clientRef.current?.sendScreenFrame(bytes, canvas.width, canvas.height, 1)) {
+              setFrameCount((n) => n + 1);
+            }
+          },
+          "image/jpeg",
+          0.72,
+        );
+      }, 900);
+    } catch {
+      // User dismissed share dialog.
+    }
+  }, [stopScreenShare]);
+
+  useEffect(() => {
+    return () => {
+      stopScreenShare();
+      if (audioCtxRef.current) void audioCtxRef.current.close().catch(() => {});
+    };
+  }, [stopScreenShare]);
+
+  const handleConfirmDecision = useCallback((confirmId: string, approved: boolean) => {
+    clientRef.current?.replyConfirm(confirmId, approved);
+    dispatch({ type: "clear_confirm" });
+  }, []);
+
+  const handleCheckUpdate = useCallback(async () => {
+    if (!runtime.supportsCredentialVault) {
+      await openReleasesPage();
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await checkForUpdate();
+      setUpdateInfo(res);
+      setUpdateTokenSaved(res.hasToken);
+      if (res.updateAvailable) {
+        dispatch({
+          type: "set_reply",
+          text: `发现新版本 v${res.latestVersion}，可在设置里一键下载并自动安装。`,
+        });
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [runtime.supportsCredentialVault]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!updateInfo) return;
+    const useDelta =
+      updateInfo.updateMode === "delta" &&
+      Boolean(updateInfo.deltaAssetApiUrl && updateInfo.deltaAssetName);
+    const primaryUrl = useDelta ? updateInfo.deltaAssetApiUrl : updateInfo.assetApiUrl;
+    const primaryName = useDelta ? updateInfo.deltaAssetName : updateInfo.assetName;
+    const primarySha = useDelta ? updateInfo.deltaAssetSha256 : updateInfo.assetSha256;
+    const primarySize = useDelta ? updateInfo.deltaAssetSize : updateInfo.assetSize;
+    if (!primaryUrl || !primaryName) return;
+
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({ downloaded: 0, total: primarySize, percent: 0, stage: "connecting" });
+    const poll = window.setInterval(() => {
+      void getUpdateProgress()
+        .then((p) => {
+          if (p) setUpdateProgress(p);
+        })
+        .catch(() => {});
+    }, 250);
+    try {
+      try {
+        await downloadAndInstallUpdate(primaryUrl, primaryName, primarySha, useDelta);
+      } catch (deltaErr) {
+        if (useDelta && updateInfo.assetApiUrl && updateInfo.assetName) {
+          setUpdateError("增量更新回退中，正在自动改用完整安装包升级…");
+          setUpdateProgress({
+            downloaded: 0,
+            total: updateInfo.assetSize,
+            percent: 0,
+            stage: "connecting",
+          });
+          await downloadAndInstallUpdate(
+            updateInfo.assetApiUrl,
+            updateInfo.assetName,
+            updateInfo.assetSha256,
+            false,
+          );
+        } else {
+          throw deltaErr;
+        }
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+      setInstallingUpdate(false);
+    } finally {
+      window.clearInterval(poll);
+    }
+  }, [updateInfo]);
+
+  const handleSaveUpdateToken = useCallback(async (token: string) => {
+    const saved = await saveUpdateToken(token);
+    setUpdateTokenSaved(saved);
+    setUpdateError(null);
+    setCheckingUpdate(true);
+    try {
+      const res = await checkForUpdate();
+      setUpdateInfo(res);
+      setUpdateTokenSaved(res.hasToken);
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  const handleDeleteUpdateToken = useCallback(async () => {
+    await deleteUpdateToken();
+    setUpdateTokenSaved(false);
+    setUpdateInfo(null);
+    setUpdateError(null);
+  }, []);
+
+  const isDesktopTransparent = runtime.platform === "desktop-tauri";
+
+  return (
+    <div className={`sd-shell ${isDesktopTransparent ? "is-desktop-transparent" : ""}`}>
+      <div className={`sd-dock-anchor pos-${dockPosition}`}>
+        {onboardingOpen ? (
+          <SkydiveOnboarding
+            connection={state.connection}
+            runtime={runtime}
+            brainProcess={brainProcess}
+            savedKeys={savedKeys}
+            onStartLocalBrain={async (provider) => {
+              const st = await startLocalBrain(provider);
+              setBrainProcess(st);
+              if (st?.running) connect(st.url, state.mode, remoteToken);
+            }}
+            onSaveKey={async (vendor, secret) => {
+              const keys = await saveApiKey(vendor, secret);
+              setSavedKeys(keys);
+              if (runtime.supportsNativeBrain) {
+                const st = await startLocalBrain();
+                setBrainProcess(st);
+                if (st?.running) {
+                  manualDisconnectRef.current = false;
+                  connect(st.url, prefsRef.current.mode, remoteToken);
+                }
+              }
+            }}
+            onTryCommand={sendCommand}
+            onComplete={() => {
+              setOnboardingCompleted(true);
+              setOnboardingOpen(false);
+            }}
+          />
+        ) : (
+          <>
+            <SkydiveDock
+              connection={state.connection}
+              label={state.label}
+              inputText={inputText}
+              recording={recording}
+              liveOn={state.liveOn}
+              dockPosition={dockPosition}
+              replyStyle={replyStyle}
+              replySize={replySize}
+              settingsOpen={settingsOpen}
+              lastReply={state.lastReply}
+              pendingConfirm={state.pendingConfirm}
+              inputRef={inputRef}
+              onInputChange={setInputText}
+              onSubmitText={() => {
+                const text = inputText;
+                setInputText("");
+                void sendCommand(text);
+              }}
+              onToggleVoice={handleToggleVoice}
+              onStop={handleEmergencyStop}
+              onCycleSnap={handleCycleSnap}
+              onToggleSettings={() => setSettingsOpen((v) => !v)}
+              onDismissReply={() => dispatch({ type: "set_reply", text: null })}
+              onConfirmDecision={handleConfirmDecision}
+            />
+
+            {settingsOpen && (
+              <SkydiveSettings
+                connection={state.connection}
+                connectionDetail={state.connectionDetail}
+                brainUrl={brainUrl}
+                remoteToken={remoteToken}
+                preferences={state.preferences}
+                dockPosition={dockPosition}
+                replyStyle={replyStyle}
+                replySize={replySize}
+                captureShield={captureShield}
+                theme={theme}
+                runtime={runtime}
+                brainProcess={brainProcess}
+                nativeAgent={nativeAgent}
+                savedKeys={savedKeys}
+                appNotes={appNotes}
+                updateTokenSaved={updateTokenSaved}
+                updateInfo={updateInfo}
+                checkingUpdate={checkingUpdate}
+                installingUpdate={installingUpdate}
+                updateProgress={updateProgress}
+                updateError={updateError}
+                timeline={state.timeline}
+                tasks={state.tasks}
+                onClose={() => setSettingsOpen(false)}
+                onUpdatePreferences={handleUpdatePreferences}
+                onDockPositionChange={handleDockPositionChange}
+                onReplyStyleChange={handleReplyStyleChange}
+                onReplySizeChange={handleReplySizeChange}
+                onCaptureShieldChange={handleCaptureShieldChange}
+                onClearTimeline={() => dispatch({ type: "clear_timeline" })}
+                onResetMemory={handleResetMemory}
+                onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+                onBrainUrlChange={setBrainUrl}
+                onRemoteTokenChange={setRemoteToken}
+                onConnectToggle={() => {
+                  if (state.connection === "connected") {
+                    manualDisconnectRef.current = true;
+                    clientRef.current?.disconnect();
+                  } else {
+                    manualDisconnectRef.current = false;
+                    connect(brainUrl, state.mode, remoteToken);
+                  }
+                }}
+                onSendInstant={(text) => void sendCommand(text)}
+                onStartLocalBrain={async (provider) => {
+                  manualDisconnectRef.current = false;
+                  const st = await startLocalBrain(provider);
+                  setBrainProcess(st);
+                  if (st?.running) connect(st.url, state.mode, remoteToken);
+                }}
+                onStopLocalBrain={async () => {
+                  manualDisconnectRef.current = true;
+                  setBrainProcess(await stopLocalBrain());
+                  clientRef.current?.disconnect();
+                }}
+                onStartNativeAgent={async (agentMode, appName) => {
+                  setNativeAgent(await startNativeAgent(agentMode, appName));
+                }}
+                onStopNativeAgent={async () => {
+                  setNativeAgent(await stopNativeAgent());
+                }}
+                onSaveKey={async (vendor, secret) => {
+                  const keys = await saveApiKey(vendor, secret);
+                  setSavedKeys(keys);
+                  if (runtime.supportsNativeBrain) {
+                    const st = await startLocalBrain();
+                    setBrainProcess(st);
+                    if (st?.running) {
+                      manualDisconnectRef.current = false;
+                      connect(st.url, prefsRef.current.mode, remoteToken);
+                    }
+                  }
+                }}
+                onDeleteKey={async (vendor) => {
+                  setSavedKeys(await deleteApiKey(vendor));
+                }}
+                onAddAppNote={async (app, line) => {
+                  setAppNotes(await addAppNote(app, line));
+                }}
+                onRemoveAppNote={async (app) => {
+                  setAppNotes(await removeAppNote(app));
+                }}
+                onOpenReleases={async () => {
+                  await openReleasesPage();
+                }}
+                onOpenTokenPage={async () => {
+                  await openTokenCreatePage();
+                }}
+                onCheckUpdate={handleCheckUpdate}
+                onInstallUpdate={handleInstallUpdate}
+                onSaveUpdateToken={handleSaveUpdateToken}
+                onDeleteUpdateToken={handleDeleteUpdateToken}
+                onTaskAction={(kind, taskId) => {
+                  clientRef.current?.taskAction(kind, taskId);
+                }}
+                onReopenOnboarding={() => {
+                  setOnboardingCompleted(false);
+                  setSettingsOpen(false);
+                  setOnboardingOpen(true);
+                }}
+              />
+            )}
+          </>
+        )}
+      </div>
+
+      {/* In Web / Mobile PWA mode, render a clean minimal canvas underneath the floating pill */}
+      {!isDesktopTransparent && (
+        <section className="sd-web-canvas" aria-label="实时屏幕与浮层预览">
+          <div className="sd-web-toolbar">
+            <span>
+              VoxPilot · {state.connection === "connected" ? `已连接 (${state.mode})` : "离线等待连接"}
+            </span>
+            <div className="sd-inline-group">
+              {shareStream ? (
+                <button type="button" className="sd-btn-ghost" onClick={stopScreenShare}>
+                  停止共享画面 ({frameCount})
+                </button>
+              ) : (
+                <button type="button" className="sd-btn-ghost" onClick={() => void startScreenShare()}>
+                  共享屏幕画面
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="sd-web-stage">
+            {shareStream ? (
+              <video ref={videoRef} className="sd-video" autoPlay muted playsInline />
+            ) : (
+              <div className="sd-empty-stage">
+                <h2>说话或输入，VoxPilot 直接帮你操作电脑</h2>
+                <p>
+                  上方悬浮条支持随时在语音与文字间切换（Ctrl+D），连按两次 Esc 可随时急停。点右上角 ⚙ 可配置自定义指令、鼠标速度、模型密钥与手机配对链接。
+                </p>
+                <div className="sd-chip-row" style={{ justifyContent: "center" }}>
+                  {INSTANT_PRESETS.slice(0, 6).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="sd-chip"
+                      onClick={() => void sendCommand(p.command)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <OverlayCanvas
+              inkShapes={state.inkShapes}
+              cursor={state.lastTarget}
+              mouseSpeed={state.preferences.mouse_speed}
+            />
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};

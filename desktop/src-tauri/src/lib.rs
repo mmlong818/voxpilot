@@ -1,0 +1,522 @@
+mod updater_cmd;
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, State};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use voxpilot_desktop_core::agent::{NativeAgentConfig, NativeAgentManager, NativeAgentStatus};
+use voxpilot_desktop_core::brain::{
+    BrainLaunchConfig, BrainManager, BrainProcessStatus, DEFAULT_PORT,
+};
+use voxpilot_desktop_core::updater::{
+    UpdateCheckResult, UpdateDownloadProgress, RELEASES_WEB_URL, TOKEN_CREATE_URL,
+};
+use voxpilot_desktop_core::vault::{
+    default_store, delete_update_token as vault_delete_update_token, delete_vendor_key,
+    has_update_token as vault_has_update_token, list_vendor_keys,
+    save_update_token as vault_save_update_token, save_vendor_key, SavedKeyStatus, SecretStore,
+};
+use voxpilot_desktop_core::{
+    dock_window_position, window_size_for, DockPosition, RuntimeInfo, CAPSULE_WINDOW_SIZE,
+    HOTKEY_EMERGENCY_STOP, HOTKEY_PUSH_TO_TALK, HOTKEY_TOGGLE_DOCK,
+};
+
+pub(crate) struct DesktopState {
+    pub(crate) brain: Mutex<BrainManager>,
+    pub(crate) agent: Mutex<NativeAgentManager>,
+    pub(crate) vault: Box<dyn SecretStore>,
+    pub(crate) update_progress: Mutex<Option<UpdateDownloadProgress>>,
+    repo_root: Option<PathBuf>,
+    resource_dir: Mutex<Option<PathBuf>>,
+    dock_pos: Mutex<DockPosition>,
+    capture_shield: Mutex<bool>,
+}
+
+fn detect_repo_root() -> Option<PathBuf> {
+    std::env::current_dir().ok().and_then(|dir| {
+        for ancestor in dir.ancestors() {
+            if ancestor.join("pyproject.toml").is_file() {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+        None
+    })
+}
+
+fn current_resource_dir(state: &DesktopState) -> Option<PathBuf> {
+    state.resource_dir.lock().ok().and_then(|g| g.clone())
+}
+
+fn apply_dock_position(win: &tauri::WebviewWindow, pos: DockPosition, width: f64) -> Result<(), String> {
+    if let Ok(Some(monitor)) = win.current_monitor() {
+        let scale = monitor.scale_factor();
+        let m_pos = monitor.position().to_logical::<f64>(scale);
+        let m_size = monitor.size().to_logical::<f64>(scale);
+        let (x, y) = dock_window_position(m_pos.x, m_pos.y, m_size.width, width, pos);
+        win.set_position(Position::Logical(LogicalPosition::new(x, y)))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_runtime_info() -> RuntimeInfo {
+    RuntimeInfo::current_desktop()
+}
+
+#[tauri::command]
+fn brain_status(state: State<'_, DesktopState>) -> Result<BrainProcessStatus, String> {
+    let mut mgr = state.brain.lock().map_err(|_| "brain lock poisoned".to_string())?;
+    Ok(mgr.status())
+}
+
+#[tauri::command]
+async fn start_brain(
+    app: tauri::AppHandle,
+    provider: Option<String>,
+) -> Result<BrainProcessStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DesktopState>();
+        let res_dir = current_resource_dir(&state);
+        let mut mgr = state.brain.lock().map_err(|_| "brain lock poisoned".to_string())?;
+        let cfg = BrainLaunchConfig {
+            provider,
+            repo_root: state.repo_root.clone(),
+            resource_dir: res_dir,
+            ..Default::default()
+        };
+        mgr.start(&cfg, state.vault.as_ref())
+    })
+    .await
+    .map_err(|e| format!("failed to join brain start task: {e}"))?
+}
+
+#[tauri::command]
+fn stop_brain(state: State<'_, DesktopState>) -> Result<BrainProcessStatus, String> {
+    let mut mgr = state.brain.lock().map_err(|_| "brain lock poisoned".to_string())?;
+    Ok(mgr.stop())
+}
+
+#[tauri::command]
+fn native_agent_status(state: State<'_, DesktopState>) -> Result<NativeAgentStatus, String> {
+    let mut mgr = state.agent.lock().map_err(|_| "native agent lock poisoned".to_string())?;
+    Ok(mgr.status())
+}
+
+#[tauri::command]
+fn start_native_agent(
+    state: State<'_, DesktopState>,
+    mode: String,
+    private_app: Option<String>,
+) -> Result<NativeAgentStatus, String> {
+    let res_dir = current_resource_dir(&state);
+    let mut mgr = state.agent.lock().map_err(|_| "native agent lock poisoned".to_string())?;
+    let cfg = NativeAgentConfig {
+        mode,
+        private_app,
+        repo_root: state.repo_root.clone(),
+        resource_dir: res_dir,
+        ..Default::default()
+    };
+    mgr.start(&cfg)
+}
+
+#[tauri::command]
+fn stop_native_agent(state: State<'_, DesktopState>) -> Result<NativeAgentStatus, String> {
+    let mut mgr = state.agent.lock().map_err(|_| "native agent lock poisoned".to_string())?;
+    Ok(mgr.stop())
+}
+
+#[tauri::command]
+fn list_saved_keys(state: State<'_, DesktopState>) -> Result<Vec<SavedKeyStatus>, String> {
+    list_vendor_keys(state.vault.as_ref())
+}
+
+#[tauri::command]
+fn save_api_key(
+    state: State<'_, DesktopState>,
+    vendor: String,
+    secret: String,
+) -> Result<Vec<SavedKeyStatus>, String> {
+    save_vendor_key(state.vault.as_ref(), &vendor, &secret)
+}
+
+#[tauri::command]
+fn delete_api_key(
+    state: State<'_, DesktopState>,
+    vendor: String,
+) -> Result<Vec<SavedKeyStatus>, String> {
+    delete_vendor_key(state.vault.as_ref(), &vendor)
+}
+
+#[tauri::command]
+fn list_app_notes() -> Result<Vec<voxpilot_desktop_core::notes::AppNoteEntry>, String> {
+    let path = voxpilot_desktop_core::notes::default_notes_path();
+    voxpilot_desktop_core::notes::list_notes_at(&path)
+}
+
+#[tauri::command]
+fn add_app_note(
+    app: String,
+    line: String,
+) -> Result<Vec<voxpilot_desktop_core::notes::AppNoteEntry>, String> {
+    let path = voxpilot_desktop_core::notes::default_notes_path();
+    voxpilot_desktop_core::notes::add_note_at(&path, &app, &line)
+}
+
+#[tauri::command]
+fn remove_app_note(
+    app: String,
+) -> Result<Vec<voxpilot_desktop_core::notes::AppNoteEntry>, String> {
+    let path = voxpilot_desktop_core::notes::default_notes_path();
+    voxpilot_desktop_core::notes::remove_note_at(&path, &app)
+}
+
+fn open_url_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(url);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开浏览器页面: {e}"))
+}
+
+#[tauri::command]
+fn open_releases_page() -> Result<(), String> {
+    open_url_in_browser(RELEASES_WEB_URL)
+}
+
+#[tauri::command]
+fn open_token_create_page() -> Result<(), String> {
+    open_url_in_browser(TOKEN_CREATE_URL)
+}
+
+#[tauri::command]
+fn has_update_token(state: State<'_, DesktopState>) -> Result<bool, String> {
+    vault_has_update_token(state.vault.as_ref())
+}
+
+#[tauri::command]
+fn save_update_token(state: State<'_, DesktopState>, token: String) -> Result<bool, String> {
+    vault_save_update_token(state.vault.as_ref(), &token)
+}
+
+#[tauri::command]
+fn delete_update_token(state: State<'_, DesktopState>) -> Result<bool, String> {
+    vault_delete_update_token(state.vault.as_ref())
+}
+
+#[tauri::command]
+async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateCheckResult, String> {
+    updater_cmd::check_private_release(app).await
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: tauri::AppHandle,
+    asset_api_url: String,
+    asset_name: String,
+    expected_sha256: Option<String>,
+    is_delta: Option<bool>,
+) -> Result<(), String> {
+    updater_cmd::download_and_install(
+        app,
+        asset_api_url,
+        asset_name,
+        expected_sha256,
+        is_delta.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+fn get_update_progress(
+    state: State<'_, DesktopState>,
+) -> Result<Option<UpdateDownloadProgress>, String> {
+    let guard = state
+        .update_progress
+        .lock()
+        .map_err(|_| "update progress lock poisoned".to_string())?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+fn set_compact_window(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    compact: bool,
+) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    let (w, h) = window_size_for(compact);
+    win.set_always_on_top(true).map_err(|e| e.to_string())?;
+    win.set_size(Size::Logical(LogicalSize::new(w, h)))
+        .map_err(|e| e.to_string())?;
+    let pos = state
+        .dock_pos
+        .lock()
+        .map(|p| *p)
+        .unwrap_or(DockPosition::Center);
+    let _ = apply_dock_position(&win, pos, w);
+    Ok(())
+}
+
+#[tauri::command]
+fn snap_dock_position(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    position: String,
+) -> Result<String, String> {
+    let pos = DockPosition::from_str_lossy(&position);
+    if let Ok(mut guard) = state.dock_pos.lock() {
+        *guard = pos;
+    }
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    let width = win
+        .outer_size()
+        .ok()
+        .and_then(|s| win.scale_factor().ok().map(|sf| s.width as f64 / sf))
+        .unwrap_or(CAPSULE_WINDOW_SIZE.0);
+    apply_dock_position(&win, pos, width)?;
+    Ok(match pos {
+        DockPosition::Left => "left".to_string(),
+        DockPosition::Center => "center".to_string(),
+        DockPosition::Right => "right".to_string(),
+    })
+}
+
+fn apply_capture_shield(app: &tauri::AppHandle, enabled: bool) {
+    for label in ["main", "overlay"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.set_content_protected(enabled);
+        }
+    }
+}
+
+#[tauri::command]
+fn set_capture_shield(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    if let Ok(mut guard) = state.capture_shield.lock() {
+        *guard = enabled;
+    }
+    apply_capture_shield(&app, enabled);
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn sync_overlay(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    visible: bool,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    let Some(overlay) = app.get_webview_window("overlay") else {
+        return Ok(());
+    };
+    let _ = overlay.set_ignore_cursor_events(true);
+    let shielded = state.capture_shield.lock().map(|g| *g).unwrap_or(true);
+    let _ = overlay.set_content_protected(shielded);
+    if visible {
+        if let Ok(Some(monitor)) = overlay.current_monitor() {
+            let scale = monitor.scale_factor();
+            let pos = monitor.position().to_logical::<f64>(scale);
+            let size = monitor.size().to_logical::<f64>(scale);
+            let _ = overlay.set_position(Position::Logical(LogicalPosition::new(pos.x, pos.y)));
+            let _ = overlay.set_size(Size::Logical(LogicalSize::new(size.width, size.height)));
+        }
+        let _ = overlay.show();
+    } else {
+        let _ = overlay.hide();
+    }
+    let _ = app.emit_to("overlay", "voxpilot://overlay-update", payload);
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let state = DesktopState {
+        brain: Mutex::new(BrainManager::new(DEFAULT_PORT)),
+        agent: Mutex::new(NativeAgentManager::new()),
+        vault: default_store(),
+        update_progress: Mutex::new(None),
+        repo_root: detect_repo_root(),
+        resource_dir: Mutex::new(None),
+        dock_pos: Mutex::new(DockPosition::Center),
+        capture_shield: Mutex::new(true),
+    };
+
+    tauri::Builder::default()
+        .manage(state)
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let label = shortcut.to_string();
+                    if label.eq_ignore_ascii_case(HOTKEY_EMERGENCY_STOP) {
+                        let _ = app.emit("voxpilot://emergency-stop", ());
+                    } else if label.eq_ignore_ascii_case(HOTKEY_TOGGLE_DOCK)
+                        || label.eq_ignore_ascii_case(HOTKEY_PUSH_TO_TALK)
+                    {
+                        if let Some(win) = app.get_webview_window("main") {
+                            if win.is_visible().unwrap_or(false) && win.is_focused().unwrap_or(false) {
+                                let _ = win.hide();
+                            } else {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                                let _ = app.emit("voxpilot://toggle-ptt", ());
+                            }
+                        }
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let res_dir = app.path().resource_dir().ok();
+            if let Some(st) = app.try_state::<DesktopState>() {
+                if let Ok(mut guard) = st.resource_dir.lock() {
+                    *guard = res_dir.clone();
+                }
+            }
+
+            // Auto-start the bundled local Brain on a background thread so the UI connects immediately.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let st = handle.state::<DesktopState>();
+                let cfg = BrainLaunchConfig {
+                    provider: None,
+                    repo_root: st.repo_root.clone(),
+                    resource_dir: res_dir,
+                    ..Default::default()
+                };
+                if let Ok(mut mgr) = st.brain.lock() {
+                    if !mgr.status().running {
+                        if let Ok(status) = mgr.start(&cfg, st.vault.as_ref()) {
+                            let _ = handle.emit("voxpilot://brain-ready", status);
+                        }
+                    }
+                };
+            });
+
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = apply_dock_position(&win, DockPosition::Center, CAPSULE_WINDOW_SIZE.0);
+            }
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                let _ = overlay.set_ignore_cursor_events(true);
+            }
+            apply_capture_shield(app.handle(), true);
+
+            let toggle_item = MenuItem::with_id(app, "toggle", "唤起 / 隐藏 VoxPilot (Ctrl+Space)", true, None::<&str>)?;
+            let snap_center = MenuItem::with_id(app, "snap_center", "停靠：顶部居中", true, None::<&str>)?;
+            let snap_left = MenuItem::with_id(app, "snap_left", "停靠：顶部左上", true, None::<&str>)?;
+            let snap_right = MenuItem::with_id(app, "snap_right", "停靠：顶部右上", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出 VoxPilot", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&toggle_item, &snap_center, &snap_left, &snap_right, &quit_item])?;
+
+            let _tray = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("VoxPilot — 语音桌面控制 (Skydive 浮条)")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "toggle" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            if win.is_visible().unwrap_or(false) {
+                                let _ = win.hide();
+                            } else {
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    }
+                    "snap_center" | "snap_left" | "snap_right" => {
+                        let pos = match event.id.as_ref() {
+                            "snap_left" => DockPosition::Left,
+                            "snap_right" => DockPosition::Right,
+                            _ => DockPosition::Center,
+                        };
+                        if let Some(st) = app.try_state::<DesktopState>() {
+                            if let Ok(mut guard) = st.dock_pos.lock() {
+                                *guard = pos;
+                            }
+                        }
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = apply_dock_position(&win, pos, CAPSULE_WINDOW_SIZE.0);
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        if let Some(st) = app.try_state::<DesktopState>() {
+                            if let Ok(mut agent) = st.agent.lock() {
+                                agent.stop();
+                            }
+                            if let Ok(mut mgr) = st.brain.lock() {
+                                mgr.stop();
+                            }
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+
+            // Prefer Skydive's Ctrl+Space; gracefully fall back to Alt+Space on Chinese IME systems.
+            if app.global_shortcut().register(HOTKEY_TOGGLE_DOCK).is_err() {
+                let _ = app.global_shortcut().register(HOTKEY_PUSH_TO_TALK);
+            }
+            let _ = app.global_shortcut().register(HOTKEY_EMERGENCY_STOP);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_runtime_info,
+            brain_status,
+            start_brain,
+            stop_brain,
+            native_agent_status,
+            start_native_agent,
+            stop_native_agent,
+            list_saved_keys,
+            save_api_key,
+            delete_api_key,
+            list_app_notes,
+            add_app_note,
+            remove_app_note,
+            open_releases_page,
+            open_token_create_page,
+            has_update_token,
+            save_update_token,
+            delete_update_token,
+            check_for_update,
+            download_and_install_update,
+            get_update_progress,
+            set_compact_window,
+            snap_dock_position,
+            set_capture_shield,
+            sync_overlay,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running VoxPilot desktop application");
+}

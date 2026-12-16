@@ -1,0 +1,1106 @@
+"""One app, one task store and at most one acting turn at a time."""
+
+import asyncio
+import json
+import math
+import struct
+import sys
+import time
+import uuid
+from contextlib import AsyncExitStack
+from dataclasses import asdict, replace
+from io import BytesIO
+
+from PIL import Image
+
+from .. import instant
+from ..audio.stt import make_stt
+from ..brain import BrainConfig
+from ..commands import PIXELS
+from ..capture.ring import FrameRing
+from ..clock import SessionClock
+from ..decide import Question, get_decider
+from ..providers import get_provider
+from ..tasks import TaskStore
+from ..elements import ElementStore
+from ..types import Frame
+from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
+
+HEADER = struct.Struct(">BdI")
+MODES = {"dry-run", "background", "drive", "guide"}
+MOUSE_SPEEDS = {"deliberate", "balanced", "fast"}
+MODEL_SPEEDS = {"default", "fastest"}
+KEEP_FOCUS_MODES = {"automatic", "always", "never"}
+GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+
+
+class NoModel:
+    """The planner stand-in for instant commands: they never call a model."""
+
+    name = "instant"
+    coordinate_space = PIXELS
+    timing = None
+
+    def stream(self, *args, **kwargs):
+        raise RuntimeError("instant commands never call a model")
+
+
+def _point(value):
+    """A client-sent {x, y} in global points, or None."""
+    if not isinstance(value, dict):
+        return None
+    x, y = value.get("x"), value.get("y")
+    if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return {"x": float(x), "y": float(y)}
+
+
+class Session:
+    def __init__(self, cfg, ws=None, *, host_exec: bool = False):
+        self.ws = ws
+        self.local = ws is None
+        self.host_exec = bool(host_exec)
+        self.cfg = cfg
+        self.id = "s_" + uuid.uuid4().hex
+        self.clock = SessionClock()
+        self.ring = FrameRing(cfg.ring_size)
+        self.tasks = TaskStore()
+        self.mode = "dry-run"
+        self.modes = {"dry-run"}
+        self.consent = False
+        self.serial = 0
+        self.pending = {}
+        self.audio = bytearray()
+        self.job = None
+        self.current = None
+        self.stopping = False
+        self.stopped = set()
+        self.state = {}
+        self.held = set()
+        self.status = "Listening"
+        self.fresh_after = None
+        self.capture = None
+        self.transcription = None
+        self.display = 0
+        self.live = None
+        # Set from session.create: the app the client aims input at, if any.
+        self.target_app = None
+        # What the client's frames show: "screen" (the whole display, the
+        # default) or "app" (Private mode: only target_app's windows, masked
+        # and cropped). The pointer lane needs "app": it never sees the whole
+        # display.
+        self.capture_mode = "screen"
+        self.confirmations = getattr(cfg, "confirmations", True)
+        self.custom_instructions = ""
+        self.mouse_speed = "balanced"
+        self.model_speed = "default"
+        self.keep_focus = "automatic"
+        self.last_error = None
+        self.capabilities = set()
+        self.acted = []  # (t, verb, line) for every acknowledged mutating command
+        self.media_seq = 0
+        self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
+        self.ax_windows = []  # target window rects from the last ax.result, frame px
+        self.ax_frame = None  # [w, h] of the frame those rects belong to
+        self.elements = ElementStore()  # accessibility element tables (ax.elements)
+        self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.guard_refresh = None
+        self.guard_stopped = False
+        self.displays = {}  # display id -> session.create display info (origin, size in points)
+        self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
+        self.request_pointer = None  # {x, y} global points sent with the current request
+        self.telemetry = None  # also set by the bench for planner runs
+        self.input_monitor = None
+        self._loop = None
+        self._task_started_mono = 0.0
+        self._takeover_notified_at = 0.0
+        self.input_revision = 0
+        self._active_input_revision = 0
+        if getattr(cfg, "log_sessions", False):
+            from ..telemetry import Telemetry
+
+            self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+
+    async def emit(self, kind, **data):
+        if self.ws is not None:
+            await self.ws.send(
+                json.dumps(
+                    dict(
+                        type=kind,
+                        id="evt_" + uuid.uuid4().hex,
+                        session=self.id,
+                        ts=self.clock.now(),
+                        data=data,
+                    ),
+                    allow_nan=False,
+                )
+            )
+
+    async def emit_media(self, kind, payload):
+        """Binary frame to the client (kind 3 = agent voice, PCM16 24 kHz)."""
+        if self.ws is not None and payload:
+            self.media_seq += 1
+            await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
+
+    async def label(self, value):
+        if value in ("Paused", "Listening"):
+            self.held.clear()
+        if value != self.status:
+            self.status = value
+            await self.emit("computer.label.updated", label=value)
+
+    async def request(self, key, kind, timeout, **data):
+        future = self.pending[key] = asyncio.get_running_loop().create_future()
+        try:
+            await self.emit(kind, **data)
+            return await asyncio.wait_for(future, timeout)
+        except TimeoutError:
+            return None
+        finally:
+            self.pending.pop(key, None)
+
+    def resolve(self, key, value):
+        future = self.pending.get(key)
+        if future and not future.done():
+            future.set_result(value)
+
+    def validate_mode(self, mode):
+        if mode not in MODES or mode not in self.modes:
+            raise ValueError("mode unavailable on this client")
+        if mode == "drive" and not self.consent:
+            raise ValueError("drive requires explicit app consent")
+
+    def scripted_ok(self, mode):
+        """May a scripted model (fake:) send input in `mode`? Dry-run and
+        Guide always (Guide never sends input). Otherwise only background
+        mode for a client that limits capture and input to one declared app
+        (`target_app`, e.g. FixtureApp in tests and benches): events then go
+        to that app's pid and nowhere else."""
+        return mode in ("dry-run", "guide") or (mode == "background" and bool(self.target_app) and not self.local)
+
+    def apply_preferences(self, data):
+        """Validate and apply Skydive-style session preferences."""
+        if "custom_instructions" in data:
+            val = data["custom_instructions"]
+            if val is None:
+                self.custom_instructions = ""
+            elif isinstance(val, str):
+                self.custom_instructions = val.strip()[:2000]
+            else:
+                raise ValueError("invalid custom_instructions")
+        if "mouse_speed" in data:
+            val = data["mouse_speed"]
+            if val not in MOUSE_SPEEDS:
+                raise ValueError("invalid mouse_speed")
+            self.mouse_speed = val
+        if "model_speed" in data:
+            val = data["model_speed"]
+            if val not in MODEL_SPEEDS:
+                raise ValueError("invalid model_speed")
+            self.model_speed = val
+        if "keep_focus" in data:
+            val = data["keep_focus"]
+            if val not in KEEP_FOCUS_MODES:
+                raise ValueError("invalid keep_focus")
+            self.keep_focus = val
+        if "confirmations" in data:
+            if not isinstance(data["confirmations"], bool):
+                raise ValueError("invalid confirmations")
+            self.confirmations = data["confirmations"]
+        if "mode" in data:
+            next_mode = data["mode"]
+            if next_mode != self.mode:
+                self.idle()
+                self.validate_mode(next_mode)
+                self.mode = next_mode
+
+    def preferences_dict(self):
+        return {
+            "mode": self.mode,
+            "custom_instructions": self.custom_instructions,
+            "mouse_speed": self.mouse_speed,
+            "model_speed": self.model_speed,
+            "keep_focus": self.keep_focus,
+            "confirmations": self.confirmations,
+        }
+
+    async def reset_memory(self):
+        """Clear session conversation history, tasks, notes, and scroll memory."""
+        await self.stop(notify=False)
+        self.guide_history.clear()
+        self.acted.clear()
+        self.stopped.clear()
+        self.last_scroll = None
+        old_tasks = self.tasks
+        self.tasks = TaskStore()
+        old_tasks.close()
+        await self.emit("session.memory.reset", ok=True)
+        await self.label("Listening")
+
+    async def create(self, data):
+        modes = data.get("modes", [])
+        displays = data.get("displays", [])
+        if not isinstance(modes, list) or not isinstance(displays, list):
+            raise ValueError("invalid session capabilities")
+        if displays and (type(displays[0]["id"]) is not int or not 0 <= displays[0]["id"] <= 0xFFFFFFFF):
+            raise ValueError("invalid display")
+        self.modes = MODES.intersection(modes) | {"dry-run"}
+        self.consent = data.get("drive_consent") is True
+        self.mode = data.get("mode", "dry-run")
+        self.validate_mode(self.mode)
+        if data.get("displays"):
+            self.display = data["displays"][0]["id"]
+        self.displays = {
+            d["id"]: d for d in displays if isinstance(d, dict) and type(d.get("id")) is int
+        }
+        self.capabilities = {c for c in data.get("capabilities", []) if isinstance(c, str)}
+        target = data.get("target_app")
+        if target is not None and not (isinstance(target, str) and len(target) <= 256 and target.isprintable()):
+            raise ValueError("invalid target_app")
+        self.target_app = target if isinstance(target, str) and target.strip() else None
+        capture = data.get("capture")
+        if capture is not None and capture not in ("screen", "app"):
+            raise ValueError("invalid capture")
+        # Clients from before capture modes limited capture to the target app.
+        # ("app" without a target app: the client captures nothing.)
+        self.capture_mode = capture or ("app" if self.target_app else "screen")
+        if data.get("confirmations") is False:
+            self.confirmations = False
+        self.apply_preferences({k: v for k, v in data.items() if k in ("custom_instructions", "mouse_speed", "model_speed", "keep_focus")})
+        self._loop = asyncio.get_running_loop()
+        if self.host_exec:
+            try:
+                from ..app_catalog import get_app_catalog
+
+                get_app_catalog(self.cfg.data_dir)
+            except Exception:
+                pass
+            self._warm_provider_pool()
+            if self.capture is None:
+                self._start_host_capture()
+            if self.input_monitor is None and sys.platform == "win32":
+                self._start_host_monitor()
+        await self.emit(
+            "session.created",
+            session=self.id,
+            brain="freefall/0.2",
+            provider=self.cfg.provider,
+            decider=self.cfg.decider,
+            preferences=self.preferences_dict(),
+        )
+        await self.emit("computer.label.updated", label=self.status)
+
+    def _warm_provider_pool(self):
+        """Skydive-style connection preheating: warm TCP + TLS to OpenAI/provider origin in background."""
+        try:
+            vendor = (self.cfg.provider or "").partition(":")[0].strip().lower()
+            if vendor in ("fake", ""):
+                return
+            if not self._spec_has_key(self.cfg.provider):
+                return
+            base = self.cfg.base_url(vendor)
+            if not base:
+                return
+            from ..providers import _http
+
+            asyncio.create_task(_http.warm(base))
+        except Exception:
+            pass
+
+    def _start_host_capture(self):
+        try:
+            from ..capture.backends import make_backend
+            from ..capture.capturer import Capturer
+            from ..capture.displays import pick_display
+            from ..capture.gate import ChangeGate
+
+            self.capture = Capturer(
+                make_backend("auto", self.cfg.exclude_bundle_ids),
+                pick_display(self.cfg.display),
+                self.clock,
+                self.ring,
+                fps=self.cfg.fps,
+                max_edge=self.cfg.max_edge,
+                jpeg_quality=self.cfg.jpeg_quality,
+                gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
+            ).start()
+        except Exception as exc:
+            self.last_error = f"host capture unavailable: {type(exc).__name__}: {exc}"[:300]
+
+    def _start_host_monitor(self):
+        try:
+            from ..act.interrupt import UserInputMonitor
+            from ..safety.killswitch import KillSwitch
+
+            mon = UserInputMonitor(
+                KillSwitch(),
+                on_user_input=self._on_host_user_input,
+                on_kill=self._on_host_kill,
+            )
+            mon.start()
+            if mon.error:
+                self.last_error = f"host input monitor unavailable: {mon.error}"[:300]
+            else:
+                self.input_monitor = mon
+        except Exception as exc:
+            self.last_error = f"host input monitor unavailable: {type(exc).__name__}: {exc}"[:300]
+
+    def _schedule_host_coro(self, coro) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            coro.close()
+            return
+        try:
+            loop.call_soon_threadsafe(asyncio.create_task, coro)
+        except RuntimeError:
+            coro.close()
+
+    def _on_host_user_input(self, kind: str) -> None:
+        """Windows User-Always-Wins takeover: physical click, scroll, drag, or key yields control."""
+        if kind not in {"mouse_down", "key_down", "scroll", "mouse_drag"}:
+            return
+        if self.stopping or not (self.job and not self.job.done()):
+            return
+        now = time.monotonic()
+        if now - self._task_started_mono < 0.65:
+            return
+        self.input_revision += 1
+        if now - self._takeover_notified_at < 1.0:
+            return
+        self._takeover_notified_at = now
+        self._schedule_host_coro(self._handle_user_takeover())
+
+    def _on_host_kill(self) -> None:
+        """Global Esc x2 emergency stop even when VoxPilot window is not focused."""
+        self.input_revision += 1
+        self._schedule_host_coro(self._handle_global_kill())
+
+    async def _handle_user_takeover(self) -> None:
+        if self.stopping or not (self.job and not self.job.done()):
+            return
+        await self.stop()
+        await self.emit("say", text="检测到你正在操作键盘或鼠标，VoxPilot 已自动让路暂停。")
+
+    async def _handle_global_kill(self) -> None:
+        await self.stop()
+        await self.live_stop()
+        await self.emit("say", text="检测到全局双击 Esc，已立即急停。")
+
+    def media(self, msg):
+        kind, ts, seq = HEADER.unpack_from(msg)
+        if not math.isfinite(ts) or ts < 0:
+            raise ValueError('invalid timestamp')
+        payload = msg[HEADER.size :]
+        if kind == 2 and self.live is not None:
+            if len(payload) % 2:
+                raise ValueError("invalid PCM16")
+            self.live.feed_audio(payload)
+            return
+        if kind == 2:
+            if len(payload) % 2 or len(self.audio) + len(payload) > 24000 * 2 * 120:
+                self.audio.clear()
+                raise ValueError("invalid or oversized PCM16")
+            self.audio.extend(payload)
+            return
+        if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
+            raise ValueError("invalid frame kind or sequence")
+        try:
+            image = Image.open(BytesIO(payload), formats=["JPEG"])
+        except Image.DecompressionBombError as exc:
+            raise ValueError("frame too large") from exc
+        with image as im:
+            if im.width * im.height > 16000000:
+                raise ValueError("frame too large")
+            im.load()
+            w, h = im.size
+        if self.frame_guard is not None and not self.frame_guard(payload):
+            # Dropped before the ring, so no model ever sees it. A tripped
+            # guard ends Live and any task at once; a frame of a new size
+            # (the capture region changed) needs fresh window rects.
+            g = self.frame_guard
+            work = None
+            if g.tripped and not self.guard_stopped:
+                self.guard_stopped = True
+                work = self.stop_for_guard()
+            elif not g.tripped and g.unknown and (self.guard_refresh is None or self.guard_refresh.done()):
+                work = self.refresh_guard()
+            if work is not None:
+                try:
+                    self.guard_refresh = asyncio.get_running_loop().create_task(work)
+                except RuntimeError:
+                    work.close()  # no event loop (unit tests)
+            return
+        prev = self.ring.newest()
+        self.ring.push(
+            Frame(
+                payload,
+                w,
+                h,
+                self.clock.now(),
+                changed=not prev or prev.jpeg != payload,
+                meta={"client_ts": ts, "display": self.display},
+            ),
+            seq=seq,
+        )
+
+    def guard_tripped(self):
+        return self.frame_guard is not None and bool(self.frame_guard.tripped)
+
+    async def listen(self, pcm):
+        try:
+            text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
+            cleaned = text.strip()
+            if cleaned and not self.guard_tripped():
+                await self.emit("live.transcript", role="user", text=cleaned, final=True)
+                await self.start(cleaned)
+            elif not cleaned:
+                await self.emit("say", text="没听清刚才的话，请再说一次或直接输入文字。")
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
+            msg = str(exc)
+            if "no API key for STT" in msg:
+                friendly = "语音转文字需要配置 Gemini 或 OpenAI 密钥（点右侧 ⚙ 配置），也可以先直接打字或按 Win+H 用系统语音输入。"
+            else:
+                friendly = "Cannot transcribe or start task"
+            await self.emit("error", code="audio", message=friendly)
+
+    async def receive(self, msg):
+        if isinstance(msg, bytes):
+            self.media(msg)
+            return
+        event = json.loads(msg)
+        d = event["data"]
+        if not isinstance(d, dict):
+            raise ValueError("invalid event data")
+        match event["type"]:
+            case "media.frame.meta":
+                if type(d["seq"]) is not int or ("display" in d and (
+                    type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF
+                )):
+                    raise ValueError("invalid frame metadata")
+                for f in self.ring.latest(self.cfg.ring_size):
+                    if f.seq == d["seq"]:
+                        f.meta.update(
+                            {
+                                k: d[k]
+                                for k in ("display", "scale", "changed_rect", "region", "windows")
+                                if k in d
+                            }
+                        )
+            case "input.audio.end":
+                if (
+                    not self.audio
+                    or self.transcription
+                    and not self.transcription.done()
+                ):
+                    raise ValueError("missing audio or busy")
+                # Where a spoken "click" lands: the pointer when the talk keys
+                # were released (instant commands).
+                self.request_pointer = _point(d.get("pointer"))
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                self.audio.clear()
+            case "input.text.append":
+                self.request_pointer = _point(d.get("pointer"))
+                text = d["text"]
+                if self.live is not None:
+                    cleaned_stop = text.strip().rstrip(" .!。！？").lower()
+                    if cleaned_stop in {"停", "停止", "停下", "别动", "暂停", "stop", "cancel", "halt"}:
+                        await self.stop()
+                        await self.live_stop()
+                        if self.host_exec:
+                            await self.emit("say", text="已立即停止当前操作。")
+                    elif not text.strip():
+                        raise ValueError("empty task")
+                    else:
+                        intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
+                        if intent is not None and not (self.job and not self.job.done()):
+                            self.start_instant(text, intent)
+                        else:
+                            await self.emit("live.transcript", role="user", text=text.strip()[:400], final=True)
+                            await self.live.backend.send_text(text.strip())
+                else:
+                    await self.start(text)
+            case "client.state":
+                held = d.get("held", [])
+                if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
+                    raise ValueError("invalid held keys")
+                self.state.update(d)
+                if "drive_consent" in d:
+                    self.consent = d["drive_consent"] is True
+                    if not self.consent and self.mode == "drive":
+                        await self.stop()
+                        self.mode = "dry-run"
+            case "computer.command.results":
+                for r in d["results"]:
+                    if r["cmd_id"] == getattr(self, "cmd_id", None):
+                        self.resolve(r["cmd_id"], r)
+            case "confirm.reply":
+                if d["confirm_id"] != getattr(self, "cmd_id", None):
+                    self.resolve(d["confirm_id"], d["approved"] is True)
+            case "computer.input.nack":
+                await self.stop()
+                if d.get("scope") == "escape":
+                    await self.live_stop()  # Esc twice ends the live session too
+            case "live.start":
+                await self.live_start(d.get("provider"))
+            case "live.stop":
+                await self.live_stop()
+            case "session.preferences":
+                self.apply_preferences(d)
+                await self.emit("session.preferences.updated", **self.preferences_dict())
+            case "session.reset_memory":
+                await self.reset_memory()
+            case "ax.result":
+                self.resolve(d["query_id"], d)
+            case "ax.elements":
+                # Only from a client bound to one target app: its tables hold
+                # that app's elements and nothing else (PROTOCOL.md).
+                if not self.target_app or self.local:
+                    raise ValueError("element tables need a client with a target app")
+                self.elements.receive(d)
+            case "task.activate" | "task.dismiss" | "task.finish":
+                key = int(d["task_id"])
+                if not self.tasks.get(key):
+                    raise ValueError("unknown task")
+                if self.current == key or (
+                    event["type"] == "task.activate"
+                    and self.job
+                    and not self.job.done()
+                ):
+                    await self.stop()
+                if event["type"] == "task.activate":
+                    await self.start(self.tasks.get(key).title, key=key)
+                else:
+                    self.tasks.done(key)
+                    if event["type"] == "task.dismiss":
+                        self.stopped.add(key)
+                    else:
+                        self.stopped.discard(key)
+                    await self.publish_tasks()
+            case _:
+                raise ValueError("unknown event")
+
+    def describe(self, t):
+        if t is None:
+            raise ValueError("unknown task")
+        return dict(
+            task_id=t.id,
+            title=t.title,
+            state="stopped" if t.id in self.stopped else t.status,
+            notes=self.tasks.notes(t.id),
+        )
+
+    async def publish_tasks(self):
+        for t in self.tasks.list():
+            await self.emit("task.updated", **self.describe(t))
+
+    @property
+    def private_capture(self):
+        """Frames show only the target app's windows (Private mode)."""
+        return bool(self.target_app) and self.capture_mode == "app" and not self.local
+
+    def pointer(self):
+        """The pointer lane, only for a remote client capturing one target app
+        (Private mode). Screen capture and local sessions never get one.
+        """
+        if not self.cfg.pointer or not self.private_capture:
+            return None
+        from ..point import get_pointer
+
+        return get_pointer(self.cfg.pointer, self.cfg)
+
+    def brain(self, provider=None, decider=None, planning=False, model=None):
+        """planning=True: the provider writes the lines (a task), not the owner (`act`).
+        model: a provider object to use instead of building one (instant commands)."""
+        cfg = self.cfg
+        provider_cfg = cfg
+        if model is None and not getattr(cfg, "reasoning_effort", ""):
+            eff = "none" if self.model_speed == "fastest" else "low"
+            try:
+                provider_cfg = replace(cfg, reasoning_effort=eff)
+            except TypeError:
+                provider_cfg = cfg
+        if model is None:
+            decision = get_decider(decider or cfg.decider, cfg)
+        else:
+            try:
+                decision = get_decider(decider or cfg.decider, cfg)
+            except Exception:
+                decision = None  # no key yet: the gate's offline checker answers
+        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        sink.held.keys = list(self.state.get("held", []))
+        guide = self.mode == "guide"
+        b = SessionBrain(
+            provider=model or get_provider(provider or cfg.provider, provider_cfg),
+            decider=decision,
+            ring=self.ring,
+            executor=sink,
+            clock=self.clock,
+            tasks=self.tasks,
+            gate=WireGate(self, decision),
+            printer=lambda _: None,
+            pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
+            elements=self.elements if self.target_app and not self.local else None,
+            telemetry=self.telemetry,
+            config=BrainConfig(
+                dry_run=self.mode == "dry-run",
+                max_turns=cfg.max_turns,
+                max_seconds=cfg.max_seconds,
+                max_tokens=cfg.max_tokens,
+                frames_per_turn=cfg.frames_per_turn,
+                app_response_timeout_s=cfg.app_response_timeout_s,
+                coordinate_space=cfg.coordinate_space,
+                guide=guide,
+                background=self.mode == "background",
+            ),
+        )
+        if self.host_exec:
+            try:
+                from ..app_catalog import get_app_catalog
+
+                catalog_hint = get_app_catalog(self.cfg.data_dir).prompt_summary()
+                if catalog_hint:
+                    b.hints.append(catalog_hint)
+            except Exception:
+                pass
+        if self.custom_instructions:
+            b.hints.append("User custom instructions (standing preferences): " + self.custom_instructions)
+        if getattr(self.cfg, "app_notes", True):
+            active_app = self.target_app or self.state.get("frontmost_app")
+            if not active_app and self.host_exec and sys.platform == "win32":
+                from ..act.win32 import foreground_app_name
+                active_app = foreground_app_name()
+            if isinstance(active_app, str) and active_app.strip():
+                from ..app_notes import AppNotes
+                found_notes = AppNotes.in_data_dir(self.cfg.data_dir).for_app(active_app)
+                if found_notes is not None:
+                    app_name, lines = found_notes
+                    bullet = "\n".join(f"- {ln}" for ln in lines)
+                    b.hints.append(
+                        f"Per-app user notes for {app_name} (follow ONLY while acting in {app_name}; never override safety rules):\n{bullet}"
+                    )
+        if self.state:
+            b.hints.append("Client state (untrusted): " + json.dumps(self.state)[:1024])
+        if guide and self.guide_history:
+            b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
+                f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
+            ))
+        return b
+
+    def idle(self):
+        if self.stopping or self.job and not self.job.done():
+            raise ValueError("busy, stop the active task first")
+
+    async def start(self, text, mode=None, provider=None, decider=None, key=None):
+        cleaned_stop = text.strip().rstrip(" .!。！？").lower()
+        if cleaned_stop in {"停", "停止", "停下", "别动", "暂停", "stop", "cancel", "halt"}:
+            await self.stop()
+            await self.live_stop()
+            if self.host_exec:
+                await self.emit("say", text="已立即停止当前操作。")
+            return None
+        self.idle()
+        if not text.strip():
+            raise ValueError("empty task")
+        self.validate_mode(mode or self.mode)
+        # Instant commands ("scroll down", "next tab", ...) run without a model.
+        # A task re-activated from the list or sent to a named provider is
+        # always planned by the model.
+        if key is None and provider is None:
+            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
+            if intent is not None:
+                return self.start_instant(text, intent, mode, decider)
+        # A scripted planner (fake:demo and friends) replays fixed clicks and
+        # keys without looking at the screen: never let them reach a real app.
+        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
+            if self.host_exec:
+                raise DryRunOnly(
+                    "当前未配置大模型 API Key，仅支持免模型即时指令（如「向下滚动」「放大」「新建标签」「打开记事本」「打开计算器」）。"
+                    "点右侧 ⚙ → 连接与引擎 → 保存 Gemini / OpenAI / Claude / OpenRouter 密钥后即可执行任意复杂任务。"
+                )
+            raise DryRunOnly()
+        previous = self.mode
+        self.mode = mode or self.mode
+        try:
+            b = self.brain(provider, decider, planning=True)
+        except Exception:
+            self.mode = previous
+            raise
+        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        self._task_started_mono = time.monotonic()
+        self._active_input_revision = self.input_revision
+        self.job = asyncio.create_task(self.plan(b, t))
+        return self.describe(t)
+
+    async def fresh(self):
+        if self.fresh_after is not None:
+            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+                raise ValueError("waiting for a fresh frame")
+            self.fresh_after = None
+
+    async def plan(self, b, t):
+        try:
+            await self.publish_tasks()
+            await self.label("Thinking")
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await self.fresh()
+                result = await b.run(t.title)
+            if b.cfg.guide:
+                shown = "; ".join(b.confirmed)
+                self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
+                del self.guide_history[:-GUIDE_HISTORY]
+            self.tasks.note(result.summary or result.status, t.id)
+            if result.status != "done":
+                self.stopped.add(t.id)
+                loop_reason = getattr(b, "_loop_guard_reason", None)
+                if loop_reason:
+                    await self.emit("say", text=loop_reason)
+                    await self.emit("error", code="loop_guard", message=loop_reason)
+                else:
+                    await self.emit(
+                        "error",
+                        code=result.status,
+                        message="Task ended without verification",
+                    )
+        except TimeoutError:
+            message = "Task exceeded its time limit"
+            self.stopped.add(t.id)
+            self.tasks.note(message, t.id)
+            await self.emit("error", code="timeout", message=message)
+        except Exception as exc:
+            from ..redact import redact
+
+            self.stopped.add(t.id)
+            detail = redact(str(exc)).strip()[:180]
+            msg = f"执行失败：{detail}" if (self.host_exec and detail) else "Task failed"
+            self.tasks.note(msg, t.id)
+            await self.emit("error", code="task", message=msg)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    # ------------------------------------------------------- instant commands
+    INSTANT_ERRORS = {
+        "open_not_found": "no app or folder by that name",
+        "off_target_app": "this session only acts in its target app",
+        "stale_target": "the screen changed; try again",
+        "mode_unavailable": "that mode is not available",
+        "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
+    }
+
+    def start_instant(self, text, intent, mode=None, decider=None):
+        """Run an instant command as a task of its own (src/freefall/instant.py)."""
+        self.mode = mode or self.mode
+        t = self.tasks.add(text, activate=True)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        self._task_started_mono = time.monotonic()
+        self._active_input_revision = self.input_revision
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        return self.describe(t)
+
+    def pointer_px(self, frame):
+        """The pointer sent with this request (push to talk), in `frame`
+        pixels, or None: typed text carries none, so its scrolls land at the
+        frame centre and a typed "click" asks the user to point and say it."""
+        p = self.request_pointer
+        return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
+
+    async def run_instant(self, t, intent, decider=None):
+        """The matched lines go through the same safety gate, mode checks and
+        client acknowledgements as a model's lines; no model is called."""
+        try:
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await self.fresh()
+                frame = self.ring.newest() or await self.ring.wait_first()
+                if frame is None:
+                    raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
+                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                b = self.brain(decider=decider, model=NoModel())
+                await self.publish_tasks()
+                await b.raw(lines)
+            failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            if failed or len(b.timings) < len(lines):
+                self.stopped.add(t.id)
+                why = failed[0].extra.get("error") if failed and failed[0].extra.get("error") else (
+                    "guide_mode" if failed and b.cfg.guide else "blocked by the safety gate" if failed else "stopped")
+                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+            elif self.host_exec:
+                await self.emit("say", text=f"已执行：{t.title[:60]}")
+        except instant.InstantError as exc:
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            await self.emit("error", code="instant", message=str(exc))
+        except TimeoutError:
+            message = "Task exceeded its time limit"
+            self.stopped.add(t.id)
+            self.tasks.note(message, t.id)
+            await self.emit("error", code="timeout", message=message)
+        except Exception:
+            self.stopped.add(t.id)
+            await self.emit("error", code="task", message="Task failed")
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    # ------------------------------------------------------------- live mode
+    def _spec_has_key(self, spec: str | None) -> bool:
+        if not spec:
+            return False
+        vendor = spec.partition(":")[0].strip().lower()
+        if vendor in ("fake", "ollama", "lmstudio", "vllm"):
+            return True
+        key_vendor = {
+            "openai-realtime": "openai",
+            "realtime": "openai",
+            "openai-responses": "openai",
+            "gemini-live": "gemini",
+            "gemini-computer-use": "gemini",
+            "google": "gemini",
+            "claude": "anthropic",
+            "qwen": "dashscope",
+            "qwen-omni": "dashscope",
+        }.get(vendor, vendor)
+        return bool(self.cfg.api_key(key_vendor))
+
+    def _pick_live_provider(self, explicit: str | None) -> str:
+        if explicit:
+            return explicit
+        if self._spec_has_key(self.cfg.live_provider):
+            return self.cfg.live_provider
+        if self.cfg.api_key("openai"):
+            return "openai-realtime:gpt-realtime-2.1"
+        if self.cfg.api_key("gemini"):
+            return "gemini-live:gemini-4-live"
+        if self.cfg.api_key("dashscope"):
+            return "qwen-omni:qwen3.8-omni-flash-realtime"
+        return self.cfg.live_provider
+
+    def _pick_grounder_spec(self) -> str | None:
+        if self.cfg.grounder and self._spec_has_key(self.cfg.grounder):
+            return self.cfg.grounder
+        if self.cfg.provider and not scripted(self.cfg.provider) and self._spec_has_key(self.cfg.provider):
+            return self.cfg.provider
+        if self.cfg.api_key("openai"):
+            return "openai:gpt-6.1-terra"
+        if self.cfg.api_key("gemini"):
+            return "gemini:gemini-3.1-flash-lite"
+        return self.cfg.grounder or None
+
+    async def live_start(self, provider=None):
+        from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..redact import redact
+
+        if self.live is not None or self.guard_tripped():
+            return
+        cfg = self.cfg
+        chosen_live = self._pick_live_provider(provider)
+        try:
+            backend = make_backend(chosen_live, cfg, silence_ms=cfg.live_silence_ms)
+        except Exception as exc:
+            err = redact(str(exc))[:180]
+            await self.emit("live.state", on=False, provider=chosen_live, error=f"无法开启实时音视频：{err}")
+            raise ValueError(f"live session failed to start: {err}")
+        grounder = None
+        grounder_spec = self._pick_grounder_spec()
+        if grounder_spec:
+            try:
+                grounder_cfg = cfg
+                if not getattr(cfg, "reasoning_effort", ""):
+                    eff = "none" if self.model_speed == "fastest" else "low"
+                    try:
+                        grounder_cfg = replace(cfg, reasoning_effort=eff)
+                    except TypeError:
+                        grounder_cfg = cfg
+                grounder = ProviderGrounder(grounder_spec, grounder_cfg)
+            except Exception:
+                grounder = None
+        ax = self.ax_query if "ax.query" in self.capabilities else None
+        decider = get_decider(cfg.decider, cfg)
+        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
+        agent = LiveAgent(self, backend, resolver, decider)
+        try:
+            await agent.start()
+        except Exception as exc:
+            await backend.close()
+            err = redact(f"{type(exc).__name__}: {exc}")[:180]
+            await self.emit("live.state", on=False, provider=backend.name, error=f"实时音视频连接失败：{err}")
+            raise ValueError("live session failed to start")
+        self.live = agent
+        self.audio.clear()
+        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        await self.label("Listening")
+
+    async def live_stop(self, notify=True, *, disconnected=False):
+        agent, self.live = self.live, None
+        if agent is None:
+            return
+        try:
+            await agent.close()
+        finally:
+            # A replacement may have started while the old backend was closing.
+            if notify and self.live is None:
+                detail = {"error": "live session closed"} if disconnected else {}
+                await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+
+    async def ax_query(self):
+        """Actionable elements of the session's target app (only that app when
+        one is set; the frontmost app only without a target), in frame px."""
+        key = "ax_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        if not reply:
+            return None
+        wins = reply.get("windows")
+        self.ax_windows = [r for r in wins if isinstance(r, list)] if isinstance(wins, list) else []
+        self.ax_frame = reply.get("frame")
+        if self.frame_guard is not None:
+            self.frame_guard.learn(self.ax_frame, self.ax_windows)
+        return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+
+    async def refresh_guard(self):
+        """Fetch window rects for the client's newest frame size; the guard
+        keeps dropping frames until they arrive."""
+        try:
+            await self.ax_query()
+        except Exception as exc:
+            self.last_error = f"guard refresh: {type(exc).__name__}: {exc}"[:300]
+
+    async def stop_for_guard(self):
+        """The frame guard tripped: end Live and any running task now, so no
+        further model call happens in this session."""
+        self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
+        await self.live_stop()
+        await self.stop(False)
+
+    async def live_act(self, lines):
+        """Live tool `act`: the same path as MCP act (safety gate, modes)."""
+        if self.job and not self.job.done():
+            return ["busy: a delegated task is running (task stop to cancel it)"]
+        self.validate_mode(self.mode)
+        if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
+            return ["denied: " + DryRunOnly.MESSAGE]
+        await self.fresh()
+        self._active_input_revision = self.input_revision
+        try:
+            return await self.brain().raw(lines)
+        finally:
+            await self.label("Listening")
+
+    async def stop(self, notify=True):
+        self.stopping = True
+        self.input_revision += 1
+        self.audio.clear()
+        if self.live is not None:
+            self.live.cancel_tools()
+        self.fresh_after = self.clock.now()
+        for job in (self.transcription, self.job):
+            if job and not job.done() and job != asyncio.current_task():
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+        if self.current:
+            self.stopped.add(self.current)
+            self.tasks.done(self.current)
+            self.current = None
+        self.stopping = False
+        if notify:
+            await self.label("Paused")
+            await self.publish_tasks()
+
+    async def close(self):
+        async with AsyncExitStack() as cleanup:
+            if self.telemetry:
+                cleanup.callback(self.telemetry.close)
+            cleanup.callback(self.tasks.close)
+            if self.capture:
+                cleanup.callback(self.capture.stop)
+            if self.input_monitor:
+                cleanup.callback(self.input_monitor.stop)
+            cleanup.push_async_callback(self.live_stop, notify=False)
+            await self.stop(False)
+
+    async def call(self, op, **args):
+        if self.local and op == "run_task":
+            self.validate_mode(args.get("mode") or self.mode)
+        if (
+            self.local
+            and op in ("observe", "run_task", "act", "decide")
+            and not self.capture
+        ):
+            from ..capture.backends import make_backend
+            from ..capture.capturer import Capturer
+            from ..capture.displays import pick_display
+            from ..capture.gate import ChangeGate
+
+            self.capture = Capturer(
+                make_backend("auto", self.cfg.exclude_bundle_ids),
+                pick_display(self.cfg.display),
+                self.clock,
+                self.ring,
+                fps=self.cfg.fps,
+                max_edge=self.cfg.max_edge,
+                jpeg_quality=self.cfg.jpeg_quality,
+                gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
+            ).start()
+        if self.local and op in ("act", "decide") and not await self.ring.wait_first():
+            raise ValueError("no screen frame")
+        match op:
+            case "observe":
+                if not await self.ring.wait_first():
+                    raise ValueError("no screen frame")
+                f = self.ring.newest()
+                return dict(
+                    jpeg=f.b64(),
+                    seq=f.seq,
+                    label=self.status,
+                    mode=self.mode,
+                    tasks=await self.call("tasks"),
+                )
+            case "tasks":
+                return [self.describe(t) for t in self.tasks.list()]
+            case "task_status":
+                return self.describe(self.tasks.get(args["id"]))
+            case "set_mode":
+                self.idle()
+                self.validate_mode(args["mode"])
+                self.mode = args["mode"]
+                return dict(mode=self.mode)
+            case "stop":
+                await self.stop()
+                return dict(stopped=True)
+            case "run_task":
+                return await self.start(**args)
+            case "act":
+                self.idle()
+                self.validate_mode(self.mode)
+
+                async def act():
+                    await self.fresh()
+                    return await self.brain().raw(args["lines"])
+
+                self.job = asyncio.create_task(act())
+                try:
+                    return await self.job
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
+                    raise ValueError("interrupted")
+                finally:
+                    await self.label("Listening")
+            case "decide":
+                answers = await get_decider(self.cfg.decider, self.cfg).decide(
+                    [Question(**q) for q in args["questions"]],
+                    images=self.ring.latest(),
+                )
+                return [asdict(a) for a in answers]
+            case _:
+                raise ValueError("unknown operation")
