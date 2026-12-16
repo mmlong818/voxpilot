@@ -26,7 +26,11 @@ import type {
 } from "../protocol/types";
 import type { TimelineEntry } from "../state/sessionReducer";
 
+export type SettingsSection = "guide" | "general" | "model" | "activity";
+
 interface SkydiveSettingsProps {
+  activeSection: SettingsSection;
+  onSectionChange: (section: SettingsSection) => void;
   connection: ConnectionStatus;
   connectionDetail: string;
   brainUrl: string;
@@ -88,12 +92,35 @@ interface SkydiveSettingsProps {
   onReopenOnboarding: () => void;
 }
 
-const MODES: ReadonlyArray<{ id: SessionMode; label: string }> = [
-  { id: "dry-run", label: "演练" },
-  { id: "background", label: "后台" },
-  { id: "drive", label: "代操作" },
-  { id: "guide", label: "只指路" },
+const MODES: ReadonlyArray<{ id: SessionMode; label: string; desc: string }> = [
+  {
+    id: "drive",
+    label: "代操作",
+    desc: "默认模式：AI 看懂屏幕后直接帮你点击和打字，高危操作前会自动红框暂停等你确认。",
+  },
+  {
+    id: "guide",
+    label: "只指路",
+    desc: "教学模式：绝不动你的鼠标和键盘，只在屏幕上画圈一步步指给你看怎么点。",
+  },
+  {
+    id: "background",
+    label: "后台",
+    desc: "不抢鼠标模式：优先通过系统控件接口在后台操作，尽量不占用你手里的真鼠标。",
+  },
+  {
+    id: "dry-run",
+    label: "演练",
+    desc: "只规划不执行：仅展示 AI 打算怎么做，不会触发任何真实点击或输入。",
+  },
 ];
+
+const MODEL_PRESETS = [
+  { id: "openai:gpt-6.1-terra", label: "GPT-6.1 Terra", badge: "默认 · 看屏专属" },
+  { id: "openai:gpt-6-luna", label: "GPT-6 Luna", badge: "极速省钱" },
+  { id: "openai:gpt-6.2-sol", label: "GPT-6.2 Sol", badge: "均衡通用" },
+  { id: "openai:gpt-6.3-astra", label: "GPT-6.3 Astra", badge: "旗舰推理" },
+] as const;
 
 const KIND_LABELS: Record<TimelineEntry["kind"], string> = {
   user: "我说",
@@ -113,7 +140,26 @@ function formatTimeShort(tsSec: number): string {
   }
 }
 
+const ToggleSwitch: React.FC<{
+  checked: boolean;
+  label: string;
+  onChange: (next: boolean) => void;
+}> = ({ checked, label, onChange }) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-label={label}
+    className={`sd-toggle ${checked ? "is-on" : ""}`}
+    onClick={() => onChange(!checked)}
+  >
+    <span className="sd-toggle-thumb" />
+  </button>
+);
+
 export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
+  activeSection,
+  onSectionChange,
   connection,
   connectionDetail,
   brainUrl,
@@ -174,7 +220,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   onTaskAction,
   onReopenOnboarding,
 }) => {
-  const [section, setSection] = useState<"skydive" | "advanced" | "activity">("skydive");
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [activityFilter, setActivityFilter] = useState<"all" | "command" | "error">("all");
   const [copyLogNotice, setCopyLogNotice] = useState("");
   const [customCageInput, setCustomCageInput] = useState("");
@@ -198,9 +244,13 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   const [showTokenForm, setShowTokenForm] = useState(false);
   const [updateTokenMsg, setUpdateTokenMsg] = useState("");
 
+  const hasSavedKey = savedKeys.some((k) => k.saved);
+  const currentModeInfo = MODES.find((m) => m.id === preferences.mode) ?? MODES[0];
+  const currentProvider = brainProcess?.provider || "openai:gpt-6.1-terra";
+
   const handleCopyPairing = async () => {
     if (!remoteToken.trim()) {
-      setPairNotice("请先填入远程访问 Token（启动时加 --generate-token）");
+      setPairNotice("请先填入远程访问令牌（启动时加 --generate-token）");
       return;
     }
     const origin =
@@ -210,7 +260,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
     const link = buildPairingUrl(origin, brainUrl, remoteToken);
     try {
       await navigator.clipboard.writeText(link);
-      setPairNotice("已复制手机配对链接（含 #token 加密片段）");
+      setPairNotice("已复制手机配对链接");
     } catch {
       setPairNotice(link);
     }
@@ -223,37 +273,72 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
     try {
       await onSaveKey(keyVendor, keySecret.trim());
       setKeySecret("");
-      setVaultMessage("已安全写入 Windows 凭据管理器（不回显明文）");
+      setVaultMessage("已加密存入本机 Windows 凭据管理器（界面不保留明文）");
     } catch (err) {
       setVaultMessage(err instanceof Error ? err.message : String(err));
     }
   };
 
+  const handleTryExample = (command: string) => {
+    onSendInstant(command);
+    onClose();
+  };
+
+  const handleQuickCleanBrowser = async () => {
+    setLaunchingBrowser(true);
+    setSandboxMsg("");
+    try {
+      await onLaunchCleanBrowser(cleanBrowserUrl.trim() || undefined, true);
+      setSandboxMsg("已启动干净浏览器分身，并自动开启单软件锁笼。");
+      if (activeSection === "guide") onClose();
+    } catch (err) {
+      setSandboxMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLaunchingBrowser(false);
+    }
+  };
+
   return (
-    <div className="sd-settings-card" role="dialog" aria-label="VoxPilot 设置">
-      {/* Header & 3 clean sub-tabs */}
+    <div className="sd-settings-card" role="dialog" aria-label="VoxPilot 指南与设置">
+      {/* Header & 4 plain-Chinese tabs */}
       <div className="sd-settings-head">
-        <div className="sd-settings-tabs">
+        <div className="sd-settings-tabs" role="tablist">
           <button
             type="button"
-            className={`sd-subtab ${section === "skydive" ? "is-active" : ""}`}
-            onClick={() => setSection("skydive")}
+            role="tab"
+            aria-selected={activeSection === "guide"}
+            className={`sd-subtab ${activeSection === "guide" ? "is-active" : ""}`}
+            onClick={() => onSectionChange("guide")}
           >
-            常规设置
+            使用指南
           </button>
           <button
             type="button"
-            className={`sd-subtab ${section === "advanced" ? "is-active" : ""}`}
-            onClick={() => setSection("advanced")}
+            role="tab"
+            aria-selected={activeSection === "general"}
+            className={`sd-subtab ${activeSection === "general" ? "is-active" : ""}`}
+            onClick={() => onSectionChange("general")}
           >
-            连接与引擎
+            常用设置
           </button>
           <button
             type="button"
-            className={`sd-subtab ${section === "activity" ? "is-active" : ""}`}
-            onClick={() => setSection("activity")}
+            role="tab"
+            aria-selected={activeSection === "model"}
+            className={`sd-subtab ${activeSection === "model" ? "is-active" : ""}`}
+            onClick={() => onSectionChange("model")}
           >
-            记录 ({timeline.length})
+            模型与更新
+            {updateInfo?.updateAvailable && <span className="sd-tab-dot" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === "activity"}
+            className={`sd-subtab ${activeSection === "activity" ? "is-active" : ""}`}
+            onClick={() => onSectionChange("activity")}
+          >
+            记录{timeline.length > 0 ? ` (${timeline.length})` : ""}
           </button>
         </div>
         <button type="button" className="sd-text-btn" onClick={onClose}>
@@ -261,186 +346,229 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
         </button>
       </div>
 
-      {/* Section 1: Exact Skydive Settings */}
-      {section === "skydive" && (
+      {/* Tab 1: Built-in Usage Guide */}
+      {activeSection === "guide" && (
         <div className="sd-settings-body">
-          <div className="sd-row">
-            <div className="sd-row-label">
-              <strong>呼出快捷键</strong>
-              <span>在任意软件里按下即可唤起或隐藏</span>
+          {/* Quick Shortcuts */}
+          <div className="sd-guide-shortcuts">
+            <div className="sd-guide-shortcut-item">
+              <kbd className="sd-kbd">Ctrl + Space</kbd>
+              <span>呼出或隐藏顶部浮条</span>
             </div>
-            <kbd className="sd-kbd">Ctrl + Space</kbd>
+            <div className="sd-guide-shortcut-item">
+              <kbd className="sd-kbd">Ctrl + D</kbd>
+              <span>说话 / 打字一键切换</span>
+            </div>
+            <div className="sd-guide-shortcut-item">
+              <kbd className="sd-kbd">Esc × 2</kbd>
+              <span>连按两次立即急停（动鼠标也会立刻停手）</span>
+            </div>
           </div>
 
+          {/* Try-It Examples */}
           <div className="sd-row-col">
-            <div className="sd-row-head">
-              <strong>自定义指令 (Custom instructions)</strong>
-              <span>长期生效的偏好规则</span>
+            <div className="sd-group-title">点一下就能试（常用玩法）</div>
+            <div className="sd-guide-grid">
+              <div className="sd-guide-card">
+                <div className="sd-guide-card-head">
+                  <strong>🧮 打开计算器算题</strong>
+                  <button
+                    type="button"
+                    className="sd-btn-primary"
+                    onClick={() => handleTryExample("打开计算器，帮我计算 123 × 456 等于多少")}
+                  >
+                    试一下
+                  </button>
+                </div>
+                <p>自动打开 Windows 计算器，并由 AI 看屏按键算出结果。</p>
+              </div>
+
+              <div className="sd-guide-card">
+                <div className="sd-guide-card-head">
+                  <strong>📝 秒开本机软件</strong>
+                  <button
+                    type="button"
+                    className="sd-btn-ghost"
+                    onClick={() => handleTryExample("打开记事本")}
+                  >
+                    试一下
+                  </button>
+                </div>
+                <p>直接说「打开记事本 / 微信 / 浏览器」，本机 0 延迟秒开。</p>
+              </div>
+
+              <div className="sd-guide-card">
+                <div className="sd-guide-card-head">
+                  <strong>👆 指哪说哪（悬停识别）</strong>
+                  <span className="sd-key-pill is-saved">已自动开启</span>
+                </div>
+                <p>把鼠标停在任意按钮或段落上，直接说「点这里」或「翻译这段」就能懂。</p>
+              </div>
+
+              <div className="sd-guide-card">
+                <div className="sd-guide-card-head">
+                  <strong>🛡️ AI 干净浏览器分身</strong>
+                  <button
+                    type="button"
+                    className="sd-btn-ghost"
+                    disabled={launchingBrowser || !runtime.supportsNativeBrain}
+                    onClick={() => void handleQuickCleanBrowser()}
+                  >
+                    {launchingBrowser ? "启动中…" : "一键启动"}
+                  </button>
+                </div>
+                <p>零个人密码、零主号 Cookie 的独立浏览器，打开后自动锁在里面防越界。</p>
+              </div>
             </div>
-            <textarea
-              className="sd-textarea"
-              rows={2}
-              value={preferences.custom_instructions}
-              onChange={(e) => onUpdatePreferences({ custom_instructions: e.target.value })}
-              placeholder="例如：默认用中文回复；发邮件或删除文件前必须先暂停问我。"
-            />
+            {sandboxMsg && <div className="sd-hint">{sandboxMsg}</div>}
           </div>
 
-          <div className="sd-row">
-            <div className="sd-row-label">
-              <strong>模型速度 (Model speed)</strong>
-              <span>标准=轻量思考，极速=关闭思考（GPT-6.1 Terra 响应更快）</span>
-            </div>
-            <select
-              className="sd-select"
-              value={preferences.model_speed}
-              onChange={(e) => onUpdatePreferences({ model_speed: e.target.value as ModelSpeed })}
-            >
-              <option value="default">标准 (Default)</option>
-              <option value="fastest">极速 (Fastest)</option>
-            </select>
-          </div>
-
-          <div className="sd-row">
-            <div className="sd-row-label">
-              <strong>鼠标速度 (Mouse speed)</strong>
-              <span>调慢更容易跟看操作位置</span>
-            </div>
-            <select
-              className="sd-select"
-              value={preferences.mouse_speed}
-              onChange={(e) => onUpdatePreferences({ mouse_speed: e.target.value as MouseSpeed })}
-            >
-              <option value="deliberate">细致 (Deliberate)</option>
-              <option value="balanced">均衡 (Balanced)</option>
-              <option value="fast">极速 (Fast)</option>
-            </select>
-          </div>
-
-          <div className="sd-row">
-            <div className="sd-row-label">
-              <strong>保持输入框焦点 (Keep focus)</strong>
-              <span>操作其他软件时仍可直接打字纠偏</span>
-            </div>
-            <select
-              className="sd-select"
-              value={preferences.keep_focus}
-              onChange={(e) => onUpdatePreferences({ keep_focus: e.target.value as KeepFocusMode })}
-            >
-              <option value="automatic">自动 (Automatic)</option>
-              <option value="always">始终保持</option>
-              <option value="never">不自动聚焦</option>
-            </select>
-          </div>
-
-          <div className="sd-row">
-            <div className="sd-row-label">
-              <strong>停靠位置与外观</strong>
-              <span>顶部贴边摆放，随时切换深浅色</span>
-            </div>
-            <div className="sd-inline-group">
-              <select
-                className="sd-select"
-                value={dockPosition}
-                onChange={(e) => onDockPositionChange(e.target.value as DockPosition)}
-                aria-label="停靠位置"
-              >
-                <option value="left">顶部左上</option>
-                <option value="center">顶部居中</option>
-                <option value="right">顶部右上</option>
-              </select>
-              <button type="button" className="sd-btn-ghost" onClick={onToggleTheme}>
-                {theme === "light" ? "深色" : "浅色"}
-              </button>
+          {/* 3 Modes Explained */}
+          <div className="sd-row-col sd-row-divider">
+            <div className="sd-group-title">三种工作模式怎么选</div>
+            <div className="sd-guide-modes">
+              {(["drive", "guide", "background"] as const).map((id) => {
+                const info = MODES.find((m) => m.id === id)!;
+                const active = preferences.mode === id;
+                return (
+                  <div key={id} className={`sd-guide-mode-row ${active ? "is-active" : ""}`}>
+                    <div className="sd-row-label">
+                      <strong>{info.label}</strong>
+                      <span>{info.desc}</span>
+                    </div>
+                    {active ? (
+                      <span className="sd-key-pill is-saved">使用中</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="sd-btn-ghost"
+                        onClick={() => onUpdatePreferences({ mode: id })}
+                      >
+                        切换
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 
-          <div className="sd-row">
-            <div className="sd-row-label">
-              <strong>屏幕文字气泡样式</strong>
-              <span>自定义 VoxPilot 在屏幕上显示回复气泡的配色与字号</span>
-            </div>
-            <div className="sd-inline-group">
-              <select
-                className="sd-select"
-                value={replyStyle}
-                onChange={(e) => onReplyStyleChange(e.target.value as ReplyBubbleStyle)}
-                aria-label="气泡配色"
-              >
-                <option value="glass">浅色磨砂</option>
-                <option value="dark">深色高对比</option>
-                <option value="accent">琥珀强调</option>
-              </select>
-              <select
-                className="sd-select"
-                value={replySize}
-                onChange={(e) => onReplySizeChange(e.target.value as ReplyBubbleSize)}
-                aria-label="气泡字号"
-              >
-                <option value="normal">标准字号</option>
-                <option value="large">大字号</option>
-              </select>
-            </div>
+          {/* Privacy & Routine Tips + Footer Actions */}
+          <div className="sd-guide-tip">
+            <strong>放心用小贴士：</strong>
+            密码框在截屏前会自动涂黑；发消息、付款、删文件前会红框暂停等你点确认；常用步骤跑通一次后，可在「常用设置 → 快捷剧本」存下来，以后 0 费用瞬间回放。
           </div>
 
           <div className="sd-row sd-row-divider">
-            <div className="sd-row-label">
-              <strong>运行模式</strong>
-              <span>引导模式只画圈指引，不动鼠标</span>
-            </div>
-            <div className="sd-seg">
-              {MODES.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`sd-seg-btn ${preferences.mode === m.id ? "is-active" : ""}`}
-                  onClick={() => onUpdatePreferences({ mode: m.id })}
-                >
-                  {m.label}
-                </button>
-              ))}
+            <button type="button" className="sd-btn-ghost" onClick={onReopenOnboarding}>
+              重新运行 3 步新手引导
+            </button>
+            {!hasSavedKey ? (
+              <button
+                type="button"
+                className="sd-btn-primary"
+                onClick={() => onSectionChange("model")}
+              >
+                去填写 API 密钥 →
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="sd-btn-ghost"
+                onClick={() => onSectionChange("general")}
+              >
+                进入常用设置 →
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 2: Common Daily Settings */}
+      {activeSection === "general" && (
+        <div className="sd-settings-body">
+          {/* Group 1: Mode */}
+          <div className="sd-row-col">
+            <div className="sd-row">
+              <div className="sd-row-label">
+                <strong>运行模式</strong>
+                <span>{currentModeInfo.desc}</span>
+              </div>
+              <div className="sd-seg">
+                {MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`sd-seg-btn ${preferences.mode === m.id ? "is-active" : ""}`}
+                    onClick={() => onUpdatePreferences({ mode: m.id })}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
-          <div className="sd-row">
-            <div className="sd-row-label">
-              <strong>高危操作前暂停审核</strong>
-              <span>对外发送、付款或删除前等你确认</span>
-            </div>
-            <label className="sd-switch-label">
-              <input
-                type="checkbox"
-                checked={preferences.confirmations}
-                onChange={(e) => onUpdatePreferences({ confirmations: e.target.checked })}
-              />
-              <span>{preferences.confirmations ? "已开启" : "已关闭"}</span>
-            </label>
-          </div>
-
-          <div className="sd-row">
-            <div className="sd-row-label">
-              <strong>截屏隐身护盾（防 AI 误看浮条）</strong>
-              <span>AI 截屏时自动隐藏本浮条与标注层，你仍清晰可见（远程桌面可关）</span>
-            </div>
-            <label className="sd-switch-label">
-              <input
-                type="checkbox"
-                checked={captureShield}
-                onChange={(e) => onCaptureShieldChange(e.target.checked)}
-              />
-              <span>{captureShield ? "已开启" : "已关闭"}</span>
-            </label>
-          </div>
-
+          {/* Group 2: Safety & Privacy */}
           <div className="sd-row-col sd-row-divider">
-            <div className="sd-row-head">
-              <strong>轻量软沙箱：专注单软件锁笼</strong>
-              <span className="sd-muted">
-                {preferences.allowed_app ? `已锁定：仅限「${preferences.allowed_app}」` : "未限制（可操作任意窗口）"}
+            <div className="sd-group-title">安全与隐私</div>
+
+            <div className="sd-row">
+              <div className="sd-row-label">
+                <strong>高危操作前红框暂停审核</strong>
+                <span>发消息、付款、删文件前会在屏幕上画红框并等你点确认</span>
+              </div>
+              <ToggleSwitch
+                checked={preferences.confirmations}
+                label="高危操作前红框暂停审核"
+                onChange={(next) => onUpdatePreferences({ confirmations: next })}
+              />
+            </div>
+
+            <div className="sd-row">
+              <div className="sd-row-label">
+                <strong>截屏自动涂黑密码框</strong>
+                <span>发给 AI 前在本地自动遮盖密码输入框与隐私软件</span>
+              </div>
+              <ToggleSwitch
+                checked={preferences.privacy_mask_passwords !== false}
+                label="截屏自动涂黑密码框"
+                onChange={(next) => onUpdatePreferences({ privacy_mask_passwords: next })}
+              />
+            </div>
+
+            <form
+              className="sd-inline-group"
+              onSubmit={(e) => {
+                e.preventDefault();
+                onUpdatePreferences({ privacy_masked_apps: maskedAppsInput.trim() });
+                setSandboxMsg(
+                  maskedAppsInput.trim()
+                    ? `已开启额外隐私软件涂黑：${maskedAppsInput.trim()}`
+                    : "已清空额外涂黑软件列表",
+                );
+              }}
+            >
+              <input
+                className="sd-field"
+                type="text"
+                value={maskedAppsInput}
+                onChange={(e) => setMaskedAppsInput(e.target.value)}
+                placeholder="额外涂黑的隐私软件（可选，逗号分隔，如 微信, 1Password）"
+              />
+              <button type="submit" className="sd-btn-ghost">
+                保存
+              </button>
+            </form>
+
+            <div className="sd-row-head" style={{ marginTop: 4 }}>
+              <strong>专注单软件锁笼（软沙箱）</strong>
+              <span className={preferences.allowed_app ? "sd-ok" : "sd-muted"}>
+                {preferences.allowed_app ? `仅限「${preferences.allowed_app}」` : "不限制"}
               </span>
             </div>
             <div className="sd-hint">
-              开启后，AI 只能操作你选定的这一个软件，切到微信或桌面其他窗口时会自动拦截并停手，绝不越界。
+              开启后，AI 只能操作选定的这一个软件，切到其他窗口会自动拦截，绝不乱点。
             </div>
             <div className="sd-chip-row">
               {(
@@ -456,14 +584,9 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                   key={label}
                   type="button"
                   className={`sd-chip ${(preferences.allowed_app || "") === val ? "is-active" : ""}`}
-                  style={
-                    (preferences.allowed_app || "") === val
-                      ? { background: "var(--sd-accent)", color: "var(--sd-accent-fg)" }
-                      : undefined
-                  }
                   onClick={() => {
                     onUpdatePreferences({ allowed_app: val });
-                    setSandboxMsg(val ? `软沙箱已锁定：仅允许操作「${val}」` : "已解除单软件锁笼限制");
+                    setSandboxMsg(val ? `已锁定：AI 仅允许操作「${val}」` : "已解除单软件限制");
                   }}
                 >
                   {label}
@@ -476,7 +599,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                 e.preventDefault();
                 const target = customCageInput.trim();
                 onUpdatePreferences({ allowed_app: target });
-                setSandboxMsg(target ? `软沙箱已锁定：仅允许操作「${target}」` : "已解除单软件锁笼限制");
+                setSandboxMsg(target ? `已锁定：AI 仅允许操作「${target}」` : "已解除单软件限制");
               }}
             >
               <input
@@ -484,15 +607,15 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                 type="text"
                 value={customCageInput}
                 onChange={(e) => setCustomCageInput(e.target.value)}
-                placeholder="或输入自定义软件名（如 微信 / excel / wps）"
+                placeholder="或输入其他软件名锁定（如 微信 / excel / wps）"
               />
               <button type="submit" className="sd-btn-ghost">
                 锁定
               </button>
             </form>
 
-            <div className="sd-row-head" style={{ marginTop: 8 }}>
-              <strong>AI 专属干净浏览器分身</strong>
+            <div className="sd-row-head" style={{ marginTop: 4 }}>
+              <strong>AI 干净浏览器分身</strong>
               <span className="sd-muted">零个人密码 · 零主号 Cookie</span>
             </div>
             <div className="sd-inline-group">
@@ -501,24 +624,13 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                 type="text"
                 value={cleanBrowserUrl}
                 onChange={(e) => setCleanBrowserUrl(e.target.value)}
-                placeholder="可选起始网址（如 https://example.com，留空开空白页）"
+                placeholder="可选起始网址（留空开空白页）"
               />
               <button
                 type="button"
                 className="sd-btn-primary"
                 disabled={launchingBrowser || !runtime.supportsNativeBrain}
-                onClick={async () => {
-                  setLaunchingBrowser(true);
-                  setSandboxMsg("");
-                  try {
-                    await onLaunchCleanBrowser(cleanBrowserUrl.trim() || undefined, true);
-                    setSandboxMsg("已拉起独立干净浏览器分身，并自动开启专注单软件锁笼！");
-                  } catch (err) {
-                    setSandboxMsg(err instanceof Error ? err.message : String(err));
-                  } finally {
-                    setLaunchingBrowser(false);
-                  }
-                }}
+                onClick={() => void handleQuickCleanBrowser()}
               >
                 {launchingBrowser ? "启动中…" : "启动并锁笼"}
               </button>
@@ -529,7 +641,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                 onClick={async () => {
                   try {
                     await onResetCleanBrowser();
-                    setSandboxMsg("已清空干净浏览器分身的全部 Cookie 与缓存数据。");
+                    setSandboxMsg("已清空干净浏览器分身的全部 Cookie 与缓存。");
                   } catch (err) {
                     setSandboxMsg(err instanceof Error ? err.message : String(err));
                   }
@@ -541,68 +653,111 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             {sandboxMsg && <div className="sd-hint">{sandboxMsg}</div>}
           </div>
 
+          {/* Group 3: Habits & Appearance */}
           <div className="sd-row-col sd-row-divider">
-            <div className="sd-row">
-              <div className="sd-row-label">
-                <strong>截屏自动隐私打码（密码框涂黑）</strong>
-                <span>上传截屏给模型前，在本地自动涂黑密码输入框与隐私窗口</span>
+            <div className="sd-group-title">操作习惯与外观</div>
+
+            <div className="sd-row-col">
+              <div className="sd-row-head">
+                <strong>长期偏好指令</strong>
+                <span>每次对话都会记住的习惯</span>
               </div>
-              <button
-                type="button"
-                className={`sd-switch ${preferences.privacy_mask_passwords !== false ? "is-on" : ""}`}
-                role="switch"
-                aria-checked={preferences.privacy_mask_passwords !== false}
-                onClick={() =>
-                  onUpdatePreferences({ privacy_mask_passwords: preferences.privacy_mask_passwords === false })
-                }
+              <textarea
+                className="sd-textarea"
+                rows={2}
+                value={preferences.custom_instructions}
+                onChange={(e) => onUpdatePreferences({ custom_instructions: e.target.value })}
+                placeholder="例如：默认用中文简洁回复；发邮件或删文件前必须先问我。"
               />
             </div>
-            <form
-              className="sd-inline-group"
-              onSubmit={(e) => {
-                e.preventDefault();
-                onUpdatePreferences({ privacy_masked_apps: maskedAppsInput.trim() });
-                setSandboxMsg(
-                  maskedAppsInput.trim()
-                    ? `已开启隐私窗口涂黑：${maskedAppsInput.trim()}`
-                    : "已清空额外隐私打码软件列表",
-                );
-              }}
-            >
-              <input
-                className="sd-field"
-                type="text"
-                value={maskedAppsInput}
-                onChange={(e) => setMaskedAppsInput(e.target.value)}
-                placeholder="额外涂黑软件（逗号分隔，如 1Password, KeePass, 微信）"
-              />
-              <button type="submit" className="sd-btn-ghost">
-                保存
-              </button>
-            </form>
 
-            <div className="sd-row" style={{ marginTop: 6 }}>
+            <div className="sd-row">
               <div className="sd-row-label">
-                <strong>省钱静音监听（Smart VAD）</strong>
-                <span>实时语音时自动过滤静音和风扇噪音，不说话不上传音频省额度</span>
+                <strong>思考与鼠标速度</strong>
+                <span>思考选极速响应更快；鼠标调慢更容易看清 AI 点哪里</span>
               </div>
-              <button
-                type="button"
-                className={`sd-switch ${preferences.smart_vad !== false ? "is-on" : ""}`}
-                role="switch"
-                aria-checked={preferences.smart_vad !== false}
-                onClick={() => onUpdatePreferences({ smart_vad: preferences.smart_vad === false })}
-              />
+              <div className="sd-inline-group">
+                <select
+                  className="sd-select"
+                  value={preferences.model_speed}
+                  onChange={(e) => onUpdatePreferences({ model_speed: e.target.value as ModelSpeed })}
+                  aria-label="思考速度"
+                >
+                  <option value="default">标准思考</option>
+                  <option value="fastest">极速思考</option>
+                </select>
+                <select
+                  className="sd-select"
+                  value={preferences.mouse_speed}
+                  onChange={(e) => onUpdatePreferences({ mouse_speed: e.target.value as MouseSpeed })}
+                  aria-label="鼠标速度"
+                >
+                  <option value="deliberate">鼠标慢</option>
+                  <option value="balanced">鼠标标准</option>
+                  <option value="fast">鼠标快</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="sd-row">
+              <div className="sd-row-label">
+                <strong>浮条位置与深浅色</strong>
+                <span>顶部贴边位置，点击可切换浅色或深色主题</span>
+              </div>
+              <div className="sd-inline-group">
+                <select
+                  className="sd-select"
+                  value={dockPosition}
+                  onChange={(e) => onDockPositionChange(e.target.value as DockPosition)}
+                  aria-label="停靠位置"
+                >
+                  <option value="left">顶部左上</option>
+                  <option value="center">顶部居中</option>
+                  <option value="right">顶部右上</option>
+                </select>
+                <button type="button" className="sd-btn-ghost" onClick={onToggleTheme}>
+                  {theme === "light" ? "切深色" : "切浅色"}
+                </button>
+              </div>
+            </div>
+
+            <div className="sd-row">
+              <div className="sd-row-label">
+                <strong>回复气泡样式</strong>
+                <span>调整屏幕上方文字提示的配色和字体大小</span>
+              </div>
+              <div className="sd-inline-group">
+                <select
+                  className="sd-select"
+                  value={replyStyle}
+                  onChange={(e) => onReplyStyleChange(e.target.value as ReplyBubbleStyle)}
+                  aria-label="气泡配色"
+                >
+                  <option value="glass">浅色磨砂</option>
+                  <option value="dark">深色高对比</option>
+                  <option value="accent">琥珀强调</option>
+                </select>
+                <select
+                  className="sd-select"
+                  value={replySize}
+                  onChange={(e) => onReplySizeChange(e.target.value as ReplyBubbleSize)}
+                  aria-label="气泡字号"
+                >
+                  <option value="normal">标准字号</option>
+                  <option value="large">大字号</option>
+                </select>
+              </div>
             </div>
           </div>
 
+          {/* Group 4: Local Routines */}
           <div className="sd-row-col sd-row-divider">
             <div className="sd-row-head">
-              <strong>常用快捷剧本（Routine · 0 费用本地回放）</strong>
+              <strong>常用快捷剧本（0 费用本地回放）</strong>
               <span className="sd-muted">{routines.length} 个已保存</span>
             </div>
             <div className="sd-hint">
-              把跑通的常用步骤存成快捷剧本，下次说相同口令直接本地 0ms 回放（依然经过安全闸门和软沙箱保护）。
+              把跑通的常用步骤存下来，下次直接瞬间回放，不花模型额度。
             </div>
             <form
               className="sd-inline-group"
@@ -620,7 +775,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                 onChange={(e) => setRoutineNameInput(e.target.value)}
                 placeholder={
                   canSaveLastRoutine
-                    ? `剧本名称（默认：${lastRoutineTitle || "最近任务"}）`
+                    ? `剧本名（默认：${lastRoutineTitle || "最近任务"}）`
                     : "先让 AI 成功完成一次任务，即可一键存为剧本"
                 }
                 disabled={!canSaveLastRoutine}
@@ -631,14 +786,14 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             </form>
             {routineMsg && <div className="sd-hint">{routineMsg}</div>}
             {routines.length > 0 && (
-              <div className="sd-note-list">
+              <div className="sd-routine-list">
                 {routines.map((rt) => (
-                  <div key={rt.name} className="sd-note-item">
-                    <div>
+                  <div key={rt.name} className="sd-routine-item">
+                    <div className="sd-row-label">
                       <strong>⚡ {rt.name}</strong>
-                      <div className="sd-muted">
-                        共 {rt.steps.length} 步 · 已本地回放 {rt.run_count ?? 0} 次
-                      </div>
+                      <span>
+                        共 {rt.steps.length} 步 · 已回放 {rt.run_count ?? 0} 次
+                      </span>
                     </div>
                     <div className="sd-inline-group">
                       <button
@@ -664,410 +819,54 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
               </div>
             )}
           </div>
-
-          <div className="sd-row-col sd-row-divider">
-            <div className="sd-row-head">
-              <strong>分软件专属规则 (Per-app notes)</strong>
-              <span className="sd-muted">仅在该软件里生效，不串台</span>
-            </div>
-            <form
-              className="sd-inline-group"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!noteApp.trim() || !noteLine.trim()) return;
-                try {
-                  await onAddAppNote(noteApp.trim(), noteLine.trim());
-                  setNoteLine("");
-                  setNoteMsg(`已为「${noteApp.trim()}」添加专属规则`);
-                } catch (err) {
-                  setNoteMsg(err instanceof Error ? err.message : String(err));
-                }
-              }}
-            >
-              <input
-                className="sd-field"
-                style={{ maxWidth: 110 }}
-                type="text"
-                value={noteApp}
-                onChange={(e) => setNoteApp(e.target.value)}
-                placeholder="软件（如 微信）"
-              />
-              <input
-                className="sd-field"
-                type="text"
-                value={noteLine}
-                onChange={(e) => setNoteLine(e.target.value)}
-                placeholder="规则（如 发消息前必须暂停问我）"
-              />
-              <button type="submit" className="sd-btn-primary" disabled={!runtime.supportsNativeBrain}>
-                添加
-              </button>
-            </form>
-            {noteMsg && <div className="sd-hint">{noteMsg}</div>}
-            {appNotes.length > 0 && (
-              <div className="sd-chip-row">
-                {appNotes.map((entry) => (
-                  <span key={entry.app} className="sd-key-pill is-saved">
-                    {entry.app}：{entry.lines.join("；")}
-                    <button
-                      type="button"
-                      className="sd-key-del"
-                      title={`删除 ${entry.app} 的全部规则`}
-                      onClick={() => void onRemoveAppNote(entry.app)}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="sd-row-col sd-row-divider">
-            <div className="sd-row-head">
-              <div className="sd-inline-group">
-                <strong>版本 v{runtime.appVersion}</strong>
-                {updateInfo?.updateAvailable && (
-                  <span className="sd-update-badge">发现新版 v{updateInfo.latestVersion}</span>
-                )}
-                {!updateInfo?.updateAvailable && updateTokenSaved && (
-                  <span className="sd-key-pill is-saved">已配只读 Token</span>
-                )}
-              </div>
-              <div className="sd-inline-group">
-                <button
-                  type="button"
-                  className="sd-btn-ghost"
-                  disabled={checkingUpdate || installingUpdate}
-                  onClick={() => void onCheckUpdate()}
-                >
-                  {checkingUpdate ? "检查中…" : "检查更新"}
-                </button>
-                <button type="button" className="sd-btn-ghost" onClick={onReopenOnboarding}>
-                  3 步引导
-                </button>
-                <button type="button" className="sd-btn-danger-link" onClick={onResetMemory}>
-                  重置记忆
-                </button>
-              </div>
-            </div>
-
-            {runtime.supportsCredentialVault && (
-              <div className={`sd-update-box ${updateInfo?.updateAvailable ? "is-available" : ""}`}>
-                {updateInfo?.updateAvailable ? (
-                  <>
-                    <div className="sd-row-head">
-                      <strong>
-                        {updateInfo.releaseName || `VoxPilot v${updateInfo.latestVersion}`}
-                      </strong>
-                      <div className="sd-inline-group">
-                        {updateInfo.updateMode === "delta" ? (
-                          <span className="sd-key-pill is-saved">
-                            增量包{" "}
-                            {updateInfo.deltaAssetSize >= 1024 * 1024
-                              ? `${(updateInfo.deltaAssetSize / (1024 * 1024)).toFixed(1)} MB`
-                              : `${Math.max(1, Math.round(updateInfo.deltaAssetSize / 1024))} KB`}
-                          </span>
-                        ) : (
-                          updateInfo.assetSize > 0 && (
-                            <span className="sd-muted">
-                              完整包 {(updateInfo.assetSize / (1024 * 1024)).toFixed(1)} MB
-                            </span>
-                          )
-                        )}
-                      </div>
-                    </div>
-                    {updateInfo.message && <div className="sd-hint">{updateInfo.message}</div>}
-                    {updateInfo.releaseNotes && (
-                      <div className="sd-update-notes">{updateInfo.releaseNotes}</div>
-                    )}
-                    {installingUpdate && updateProgress && (
-                      <>
-                        <div className="sd-update-bar">
-                          <div
-                            className="sd-update-bar-fill"
-                            style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
-                          />
-                        </div>
-                        <div className="sd-hint">
-                          {updateProgress.stage === "connecting"
-                            ? "正在连接 GitHub Release 安全下载通道…"
-                            : updateProgress.stage === "verifying"
-                              ? "下载完成，正在逐文件校验 SHA-256 完整性…"
-                              : updateProgress.stage === "installing"
-                                ? updateInfo.updateMode === "delta"
-                                  ? "校验通过，正在秒速应用增量补丁并自动重启 VoxPilot…"
-                                  : "校验通过，正在静默安装并自动重启 VoxPilot…"
-                                : `正在下载${updateInfo.updateMode === "delta" ? "增量补丁" : "安装包"} ${updateProgress.percent}%（${(
-                                    updateProgress.downloaded /
-                                    (1024 * 1024)
-                                  ).toFixed(1)} / ${(
-                                    Math.max(updateProgress.total, updateProgress.downloaded) /
-                                    (1024 * 1024)
-                                  ).toFixed(1)} MB）`}
-                        </div>
-                      </>
-                    )}
-                    <div className="sd-inline-group">
-                      <button
-                        type="button"
-                        className="sd-btn-primary"
-                        disabled={
-                          installingUpdate ||
-                          !(updateInfo.deltaAssetApiUrl || updateInfo.assetApiUrl)
-                        }
-                        onClick={() => void onInstallUpdate()}
-                      >
-                        {installingUpdate
-                          ? "正在自动升级…"
-                          : updateInfo.updateMode === "delta"
-                            ? `一键增量升级 v${updateInfo.latestVersion}`
-                            : `一键下载并安装 v${updateInfo.latestVersion}`}
-                      </button>
-                      <button
-                        type="button"
-                        className="sd-btn-ghost"
-                        disabled={installingUpdate}
-                        onClick={() => void onOpenReleases()}
-                      >
-                        打开发布页
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <div className="sd-row-head">
-                    <span className="sd-muted">
-                      {updateInfo?.message ||
-                        "支持免 Token 一键增量升级，启动时会自动静默检测 GitHub Releases 新版本。"}
-                    </span>
-                    <div className="sd-inline-group">
-                      <button
-                        type="button"
-                        className="sd-text-btn"
-                        onClick={() => setShowTokenForm((v) => !v)}
-                      >
-                        {showTokenForm ? "收起 Token" : updateTokenSaved ? "更换 Token" : "可选 Token"}
-                      </button>
-                      {updateTokenSaved && (
-                        <button
-                          type="button"
-                          className="sd-text-btn"
-                          onClick={() => {
-                            void onDeleteUpdateToken();
-                            setUpdateTokenMsg("已删除已保存的更新 Token");
-                          }}
-                        >
-                          删除
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="sd-text-btn"
-                        onClick={() => void onOpenReleases()}
-                      >
-                        发布页
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {(updateInfo?.needsToken || showTokenForm) && (
-                  <>
-                    <div className="sd-hint">
-                      公开仓库默认免填；若遇到匿名限流或使用私有 Fork，可生成仅含{" "}
-                      <strong>Contents: Read-only</strong> 的只读 Token 粘贴保存：
-                    </div>
-                    <form
-                      className="sd-inline-group"
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (!updateTokenInput.trim()) return;
-                        setUpdateTokenMsg("");
-                        try {
-                          await onSaveUpdateToken(updateTokenInput.trim());
-                          setUpdateTokenInput("");
-                          setShowTokenForm(false);
-                          setUpdateTokenMsg("已加密存入 Windows 凭据管理器，并已检查最新版本。");
-                        } catch (err) {
-                          setUpdateTokenMsg(err instanceof Error ? err.message : String(err));
-                        }
-                      }}
-                    >
-                      <input
-                        className="sd-field"
-                        type="password"
-                        value={updateTokenInput}
-                        onChange={(e) => setUpdateTokenInput(e.target.value)}
-                        placeholder="粘贴 github_pat_... 只读 Token"
-                      />
-                      <button type="submit" className="sd-btn-primary">
-                        保存
-                      </button>
-                      <button
-                        type="button"
-                        className="sd-btn-ghost"
-                        onClick={() => void onOpenTokenPage()}
-                      >
-                        去 GitHub 生成
-                      </button>
-                    </form>
-                  </>
-                )}
-
-                {updateTokenMsg && <div className="sd-hint">{updateTokenMsg}</div>}
-                {updateError && <div className="sd-hint">{updateError}</div>}
-              </div>
-            )}
-          </div>
         </div>
       )}
 
-      {/* Section 2: Brain connection, Mobile Pairing, Native Windows Engine, Key Vault */}
-      {section === "advanced" && (
+      {/* Tab 3: Model, API Key, Auto-Update + Collapsible Advanced Drawer */}
+      {activeSection === "model" && (
         <div className="sd-settings-body">
-          <div className="sd-row-col">
-            <div className="sd-row-head">
-              <strong>大脑服务连接 (WebSocket)</strong>
-              <span className={connection === "connected" ? "sd-ok" : "sd-muted"}>
-                {connection === "connected" ? "已连接" : connectionDetail || "未连接"}
-              </span>
-            </div>
-            <div className="sd-inline-group">
-              <input
-                className="sd-field"
-                type="text"
-                value={brainUrl}
-                onChange={(e) => onBrainUrlChange(e.target.value)}
-                placeholder="ws://127.0.0.1:8765/v1/session"
-              />
-              <button type="button" className="sd-btn-primary" onClick={onConnectToggle}>
-                {connection === "connected" ? "断开" : "连接"}
-              </button>
-            </div>
-          </div>
-
-          <div className="sd-row-col">
-            <div className="sd-row-head">
-              <strong>远程令牌与手机遥控配对 (PWA)</strong>
-              <button type="button" className="sd-text-btn" onClick={handleCopyPairing}>
-                复制手机配对链接
-              </button>
-            </div>
-            <input
-              className="sd-field"
-              type="password"
-              value={remoteToken}
-              onChange={(e) => onRemoteTokenChange(e.target.value)}
-              placeholder="填入 --remote-token / --generate-token 令牌"
-            />
-            {pairNotice && <div className="sd-hint">{pairNotice}</div>}
-          </div>
-
-          {/* Native Tauri Brain + Windows WGC/UIA Engine */}
+          {/* 1. Model Picker */}
           {runtime.supportsNativeBrain && (
-            <div className="sd-row-col sd-row-divider">
+            <div className="sd-row-col">
               <div className="sd-row-head">
-                <strong>本地大脑守护进程</strong>
-                <span className={brainProcess?.running ? "sd-ok" : "sd-muted"}>
-                  {brainProcess?.running ? `运行中 (PID ${brainProcess.pid})` : "未启动"}
+                <strong>AI 模型选择</strong>
+                <span className={connection === "connected" ? "sd-ok" : "sd-muted"}>
+                  {connection === "connected" ? "内置大脑已就绪" : connectionDetail || "未连接"}
                 </span>
-              </div>
-              <div className="sd-inline-group">
-                <input
-                  className="sd-field"
-                  type="text"
-                  value={providerInput}
-                  onChange={(e) => setProviderInput(e.target.value)}
-                  placeholder="默认 openai:gpt-6.1-terra（可改模型）"
-                />
-                <button
-                  type="button"
-                  className="sd-btn-primary"
-                  onClick={() => void onStartLocalBrain(providerInput.trim() || undefined)}
-                >
-                  {brainProcess?.running ? "应用/重启" : "启动大脑"}
-                </button>
-                {brainProcess?.running && (
-                  <button type="button" className="sd-btn-ghost" onClick={() => void onStopLocalBrain()}>
-                    停止
-                  </button>
-                )}
               </div>
               <div className="sd-chip-row">
-                {[
-                  { id: "openai:gpt-6.1-terra", label: "GPT-6.1 Terra (默认·看屏专属)" },
-                  { id: "openai:gpt-6-luna", label: "GPT-6 Luna (极速省钱)" },
-                  { id: "openai:gpt-6.2-sol", label: "GPT-6.2 Sol (均衡)" },
-                  { id: "openai:gpt-6.3-astra", label: "GPT-6.3 Astra (旗舰)" },
-                ].map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className={`sd-key-pill ${brainProcess?.provider === m.id ? "is-saved" : ""}`}
-                    onClick={() => {
-                      setProviderInput(m.id);
-                      void onStartLocalBrain(m.id);
-                    }}
-                  >
-                    {m.label}
-                  </button>
-                ))}
+                {MODEL_PRESETS.map((m) => {
+                  const active = currentProvider === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`sd-chip ${active ? "is-active" : ""}`}
+                      onClick={() => {
+                        setProviderInput(m.id);
+                        void onStartLocalBrain(m.id);
+                      }}
+                    >
+                      {m.label}（{m.badge}）
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {runtime.supportsNativeAgent && (
-            <div className="sd-row-col sd-row-divider">
-              <div className="sd-row-head">
-                <strong>Windows 原生键鼠与抓屏引擎 (Rust)</strong>
-                <span className={nativeAgent?.running ? "sd-ok" : "sd-muted"}>
-                  {nativeAgent?.running ? `${nativeAgent.backend} · 运行中` : "未启动"}
-                </span>
-              </div>
-              <div className="sd-inline-group">
-                <select
-                  className="sd-select"
-                  value={nativeMode}
-                  onChange={(e) => setNativeMode(e.target.value as "dry-run" | "background")}
-                >
-                  <option value="background">后台绑定模式</option>
-                  <option value="dry-run">安全演练模式</option>
-                </select>
-                <input
-                  className="sd-field"
-                  type="text"
-                  value={privateApp}
-                  onChange={(e) => setPrivateApp(e.target.value)}
-                  placeholder="隐私锁定软件名（如 Chrome）"
-                />
-                {nativeAgent?.running ? (
-                  <button type="button" className="sd-btn-ghost" onClick={() => void onStopNativeAgent()}>
-                    停止
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="sd-btn-primary"
-                    onClick={() => void onStartNativeAgent(nativeMode, privateApp)}
-                  >
-                    启动
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Windows Credential Manager Vault */}
-          <div className="sd-row-col sd-row-divider">
+          {/* 2. API Key Vault */}
+          <div className={`sd-row-col ${runtime.supportsNativeBrain ? "sd-row-divider" : ""}`}>
             <div className="sd-row-head">
-              <strong>模型密钥库 (Windows 凭据管理器)</strong>
-              <span className="sd-muted">只写不回显</span>
+              <strong>API 密钥库</strong>
+              <span className="sd-muted">加密存于本机凭据库 · 不回显</span>
             </div>
             <form className="sd-inline-group" onSubmit={handleSaveVaultKey}>
               <select
                 className="sd-select"
                 value={keyVendor}
                 onChange={(e) => setKeyVendor(e.target.value)}
+                aria-label="模型服务商"
               >
                 {SUPPORTED_VENDORS.map((v) => (
                   <option key={v.vendor} value={v.vendor}>
@@ -1080,7 +879,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                 type="password"
                 value={keySecret}
                 onChange={(e) => setKeySecret(e.target.value)}
-                placeholder="粘贴 API Key"
+                placeholder="粘贴官方 API Key"
               />
               <button type="submit" className="sd-btn-primary" disabled={!runtime.supportsCredentialVault}>
                 保存
@@ -1106,29 +905,452 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             {vaultMessage && <div className="sd-hint">{vaultMessage}</div>}
           </div>
 
-          {/* Zero-model Chinese instant chips for quick testing */}
+          {/* 3. Version & Auto-Update */}
           <div className="sd-row-col sd-row-divider">
             <div className="sd-row-head">
-              <strong>中文免模型即时指令（0ms 响应）</strong>
-            </div>
-            <div className="sd-chip-row">
-              {INSTANT_PRESETS.map((p) => (
+              <div className="sd-inline-group">
+                <strong>软件版本 v{runtime.appVersion}</strong>
+                {updateInfo?.updateAvailable && (
+                  <span className="sd-update-badge">发现新版 v{updateInfo.latestVersion}</span>
+                )}
+              </div>
+              <div className="sd-inline-group">
                 <button
-                  key={p.id}
                   type="button"
-                  className="sd-chip"
-                  onClick={() => onSendInstant(p.command)}
+                  className="sd-btn-ghost"
+                  disabled={checkingUpdate || installingUpdate}
+                  onClick={() => void onCheckUpdate()}
                 >
-                  {p.label}
+                  {checkingUpdate ? "检查中…" : "检查更新"}
                 </button>
-              ))}
+                <button type="button" className="sd-btn-ghost" onClick={() => void onOpenReleases()}>
+                  发布页
+                </button>
+              </div>
             </div>
+
+            {runtime.supportsCredentialVault && (
+              <div className={`sd-update-box ${updateInfo?.updateAvailable ? "is-available" : ""}`}>
+                {updateInfo?.updateAvailable ? (
+                  <>
+                    <div className="sd-row-head">
+                      <strong>
+                        {updateInfo.releaseName || `VoxPilot v${updateInfo.latestVersion}`}
+                      </strong>
+                      {updateInfo.updateMode === "delta" ? (
+                        <span className="sd-key-pill is-saved">
+                          增量包{" "}
+                          {updateInfo.deltaAssetSize >= 1024 * 1024
+                            ? `${(updateInfo.deltaAssetSize / (1024 * 1024)).toFixed(1)} MB`
+                            : `${Math.max(1, Math.round(updateInfo.deltaAssetSize / 1024))} KB`}
+                        </span>
+                      ) : (
+                        updateInfo.assetSize > 0 && (
+                          <span className="sd-muted">
+                            完整包 {(updateInfo.assetSize / (1024 * 1024)).toFixed(1)} MB
+                          </span>
+                        )
+                      )}
+                    </div>
+                    {updateInfo.message && <div className="sd-hint">{updateInfo.message}</div>}
+                    {updateInfo.releaseNotes && (
+                      <div className="sd-update-notes">{updateInfo.releaseNotes}</div>
+                    )}
+                    {installingUpdate && updateProgress && (
+                      <>
+                        <div className="sd-update-bar">
+                          <div
+                            className="sd-update-bar-fill"
+                            style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
+                          />
+                        </div>
+                        <div className="sd-hint">
+                          {updateProgress.stage === "connecting"
+                            ? "正在连接安全下载通道…"
+                            : updateProgress.stage === "verifying"
+                              ? "下载完成，正在校验文件完整性…"
+                              : updateProgress.stage === "installing"
+                                ? updateInfo.updateMode === "delta"
+                                  ? "校验通过，正在秒速应用增量补丁并重启 VoxPilot…"
+                                  : "校验通过，正在自动安装并重启 VoxPilot…"
+                                : `正在下载 ${updateProgress.percent}%（${(
+                                    updateProgress.downloaded /
+                                    (1024 * 1024)
+                                  ).toFixed(1)} / ${(
+                                    Math.max(updateProgress.total, updateProgress.downloaded) /
+                                    (1024 * 1024)
+                                  ).toFixed(1)} MB）`}
+                        </div>
+                      </>
+                    )}
+                    <div className="sd-inline-group">
+                      <button
+                        type="button"
+                        className="sd-btn-primary"
+                        disabled={
+                          installingUpdate ||
+                          !(updateInfo.deltaAssetApiUrl || updateInfo.assetApiUrl)
+                        }
+                        onClick={() => void onInstallUpdate()}
+                      >
+                        {installingUpdate
+                          ? "正在自动升级…"
+                          : updateInfo.updateMode === "delta"
+                            ? `一键增量升级 v${updateInfo.latestVersion}`
+                            : `一键下载并安装 v${updateInfo.latestVersion}`}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="sd-muted">
+                    {updateInfo?.message || "已是最新或等待检测；启动时会自动静默检查新版本。"}
+                  </div>
+                )}
+
+                {updateInfo?.needsToken && (
+                  <div className="sd-hint">
+                    当前遇到 GitHub 匿名限流，可展开下方「高级与开发者选项」填入只读更新令牌。
+                  </div>
+                )}
+                {updateError && <div className="sd-hint">{updateError}</div>}
+              </div>
+            )}
+          </div>
+
+          {/* 4. Collapsible Advanced & Developer Options (hidden by default!) */}
+          <div className="sd-row-col sd-row-divider">
+            <button
+              type="button"
+              className="sd-advanced-toggle"
+              aria-expanded={showAdvanced}
+              onClick={() => setShowAdvanced((v) => !v)}
+            >
+              <span>{showAdvanced ? "▾" : "▸"} 高级与开发者选项（一般无需修改）</span>
+              <span className="sd-muted">{showAdvanced ? "收起" : "展开"}</span>
+            </button>
+
+            {showAdvanced && (
+              <div className="sd-advanced-panel">
+                <div className="sd-row">
+                  <div className="sd-row-label">
+                    <strong>截屏隐身护盾</strong>
+                    <span>AI 截屏时自动隐藏浮条防误看（用远程桌面录屏时可关闭）</span>
+                  </div>
+                  <ToggleSwitch
+                    checked={captureShield}
+                    label="截屏隐身护盾"
+                    onChange={onCaptureShieldChange}
+                  />
+                </div>
+
+                <div className="sd-row">
+                  <div className="sd-row-label">
+                    <strong>静音自动过滤（省额度）</strong>
+                    <span>实时语音时自动过滤安静和风扇噪音，不说话不上传音频</span>
+                  </div>
+                  <ToggleSwitch
+                    checked={preferences.smart_vad !== false}
+                    label="静音自动过滤"
+                    onChange={(next) => onUpdatePreferences({ smart_vad: next })}
+                  />
+                </div>
+
+                <div className="sd-row">
+                  <div className="sd-row-label">
+                    <strong>操作时保持输入框焦点</strong>
+                    <span>操作其他软件时仍可直接打字纠偏</span>
+                  </div>
+                  <select
+                    className="sd-select"
+                    value={preferences.keep_focus}
+                    onChange={(e) =>
+                      onUpdatePreferences({ keep_focus: e.target.value as KeepFocusMode })
+                    }
+                  >
+                    <option value="automatic">自动</option>
+                    <option value="always">始终保持</option>
+                    <option value="never">关闭</option>
+                  </select>
+                </div>
+
+                {/* Per-app notes */}
+                <div className="sd-row-col sd-row-divider">
+                  <div className="sd-row-head">
+                    <strong>分软件专属规则</strong>
+                    <span className="sd-muted">仅在该软件生效</span>
+                  </div>
+                  <form
+                    className="sd-inline-group"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!noteApp.trim() || !noteLine.trim()) return;
+                      try {
+                        await onAddAppNote(noteApp.trim(), noteLine.trim());
+                        setNoteLine("");
+                        setNoteMsg(`已为「${noteApp.trim()}」添加专属规则`);
+                      } catch (err) {
+                        setNoteMsg(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                  >
+                    <input
+                      className="sd-field"
+                      style={{ maxWidth: 100 }}
+                      type="text"
+                      value={noteApp}
+                      onChange={(e) => setNoteApp(e.target.value)}
+                      placeholder="软件名"
+                    />
+                    <input
+                      className="sd-field"
+                      type="text"
+                      value={noteLine}
+                      onChange={(e) => setNoteLine(e.target.value)}
+                      placeholder="规则（如 发消息前先暂停问我）"
+                    />
+                    <button
+                      type="submit"
+                      className="sd-btn-ghost"
+                      disabled={!runtime.supportsNativeBrain}
+                    >
+                      添加
+                    </button>
+                  </form>
+                  {noteMsg && <div className="sd-hint">{noteMsg}</div>}
+                  {appNotes.length > 0 && (
+                    <div className="sd-chip-row">
+                      {appNotes.map((entry) => (
+                        <span key={entry.app} className="sd-key-pill is-saved">
+                          {entry.app}：{entry.lines.join("；")}
+                          <button
+                            type="button"
+                            className="sd-key-del"
+                            title={`删除 ${entry.app} 的全部规则`}
+                            onClick={() => void onRemoveAppNote(entry.app)}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Custom provider & local brain process */}
+                {runtime.supportsNativeBrain && (
+                  <div className="sd-row-col sd-row-divider">
+                    <div className="sd-row-head">
+                      <strong>自定义模型与本地大脑进程</strong>
+                      <span className={brainProcess?.running ? "sd-ok" : "sd-muted"}>
+                        {brainProcess?.running ? `运行中 (PID ${brainProcess.pid})` : "未启动"}
+                      </span>
+                    </div>
+                    <div className="sd-inline-group">
+                      <input
+                        className="sd-field"
+                        type="text"
+                        value={providerInput}
+                        onChange={(e) => setProviderInput(e.target.value)}
+                        placeholder={currentProvider}
+                      />
+                      <button
+                        type="button"
+                        className="sd-btn-ghost"
+                        onClick={() => void onStartLocalBrain(providerInput.trim() || undefined)}
+                      >
+                        {brainProcess?.running ? "应用/重启" : "启动"}
+                      </button>
+                      {brainProcess?.running && (
+                        <button
+                          type="button"
+                          className="sd-btn-ghost"
+                          onClick={() => void onStopLocalBrain()}
+                        >
+                          停止
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* WebSocket & Mobile PWA Pairing */}
+                <div className="sd-row-col sd-row-divider">
+                  <div className="sd-row-head">
+                    <strong>大脑连接地址（WebSocket）</strong>
+                    <span className={connection === "connected" ? "sd-ok" : "sd-muted"}>
+                      {connection === "connected" ? "已连接" : connectionDetail || "未连接"}
+                    </span>
+                  </div>
+                  <div className="sd-inline-group">
+                    <input
+                      className="sd-field"
+                      type="text"
+                      value={brainUrl}
+                      onChange={(e) => onBrainUrlChange(e.target.value)}
+                      placeholder="ws://127.0.0.1:8765/v1/session"
+                    />
+                    <button type="button" className="sd-btn-ghost" onClick={onConnectToggle}>
+                      {connection === "connected" ? "断开" : "连接"}
+                    </button>
+                  </div>
+                  <div className="sd-row-head" style={{ marginTop: 4 }}>
+                    <strong>手机网页遥控配对</strong>
+                    <button type="button" className="sd-text-btn" onClick={handleCopyPairing}>
+                      复制配对链接
+                    </button>
+                  </div>
+                  <input
+                    className="sd-field"
+                    type="password"
+                    value={remoteToken}
+                    onChange={(e) => onRemoteTokenChange(e.target.value)}
+                    placeholder="远程令牌（--generate-token）"
+                  />
+                  {pairNotice && <div className="sd-hint">{pairNotice}</div>}
+                </div>
+
+                {/* Native Rust Agent */}
+                {runtime.supportsNativeAgent && (
+                  <div className="sd-row-col sd-row-divider">
+                    <div className="sd-row-head">
+                      <strong>Windows 原生键鼠与抓屏引擎</strong>
+                      <span className={nativeAgent?.running ? "sd-ok" : "sd-muted"}>
+                        {nativeAgent?.running ? `${nativeAgent.backend} · 运行中` : "未启动"}
+                      </span>
+                    </div>
+                    <div className="sd-inline-group">
+                      <select
+                        className="sd-select"
+                        value={nativeMode}
+                        onChange={(e) => setNativeMode(e.target.value as "dry-run" | "background")}
+                      >
+                        <option value="background">后台绑定</option>
+                        <option value="dry-run">安全演练</option>
+                      </select>
+                      <input
+                        className="sd-field"
+                        type="text"
+                        value={privateApp}
+                        onChange={(e) => setPrivateApp(e.target.value)}
+                        placeholder="绑定软件名（如 Chrome）"
+                      />
+                      {nativeAgent?.running ? (
+                        <button
+                          type="button"
+                          className="sd-btn-ghost"
+                          onClick={() => void onStopNativeAgent()}
+                        >
+                          停止
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="sd-btn-ghost"
+                          onClick={() => void onStartNativeAgent(nativeMode, privateApp)}
+                        >
+                          启动
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Optional GitHub Read-only Update Token */}
+                {runtime.supportsCredentialVault && (
+                  <div className="sd-row-col sd-row-divider">
+                    <div className="sd-row-head">
+                      <strong>GitHub 只读更新令牌（可选）</strong>
+                      <div className="sd-inline-group">
+                        {updateTokenSaved && (
+                          <button
+                            type="button"
+                            className="sd-text-btn"
+                            onClick={() => {
+                              void onDeleteUpdateToken();
+                              setUpdateTokenMsg("已删除更新令牌");
+                            }}
+                          >
+                            删除
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="sd-text-btn"
+                          onClick={() => setShowTokenForm((v) => !v)}
+                        >
+                          {showTokenForm ? "收起" : updateTokenSaved ? "更换" : "配置"}
+                        </button>
+                      </div>
+                    </div>
+                    {(showTokenForm || updateInfo?.needsToken) && (
+                      <form
+                        className="sd-inline-group"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!updateTokenInput.trim()) return;
+                          setUpdateTokenMsg("");
+                          try {
+                            await onSaveUpdateToken(updateTokenInput.trim());
+                            setUpdateTokenInput("");
+                            setShowTokenForm(false);
+                            setUpdateTokenMsg("已加密保存并检查了最新版本。");
+                          } catch (err) {
+                            setUpdateTokenMsg(err instanceof Error ? err.message : String(err));
+                          }
+                        }}
+                      >
+                        <input
+                          className="sd-field"
+                          type="password"
+                          value={updateTokenInput}
+                          onChange={(e) => setUpdateTokenInput(e.target.value)}
+                          placeholder="仅限匿名限流或私有 Fork 使用（github_pat_...）"
+                        />
+                        <button type="submit" className="sd-btn-ghost">
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          className="sd-btn-ghost"
+                          onClick={() => void onOpenTokenPage()}
+                        >
+                          去生成
+                        </button>
+                      </form>
+                    )}
+                    {updateTokenMsg && <div className="sd-hint">{updateTokenMsg}</div>}
+                  </div>
+                )}
+
+                {/* Instant Command Chips + Reset Memory */}
+                <div className="sd-row-col sd-row-divider">
+                  <div className="sd-row-head">
+                    <strong>免模型快捷测试</strong>
+                    <button type="button" className="sd-btn-danger-link" onClick={onResetMemory}>
+                      重置会话记忆
+                    </button>
+                  </div>
+                  <div className="sd-chip-row">
+                    {INSTANT_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className="sd-chip"
+                        onClick={() => handleTryExample(p.command)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Section 3: Compact Activity & Tasks Drawer */}
-      {section === "activity" && (
+      {/* Tab 4: Compact Activity & Diagnostics Drawer */}
+      {activeSection === "activity" && (
         <div className="sd-settings-body">
           {tasks.length > 0 && (
             <div className="sd-row-col">
@@ -1175,7 +1397,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
 
           <div className="sd-row-col">
             <div className="sd-row-head">
-              <strong>最近任务与动作小账本</strong>
+              <strong>最近执行记录</strong>
               <div className="sd-inline-group">
                 <button
                   type="button"
@@ -1191,21 +1413,21 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                     ].join("\n");
                     try {
                       await navigator.clipboard.writeText(lines);
-                      setCopyLogNotice("已复制最近 40 条诊断日志，可直接发给我排查问题。");
+                      setCopyLogNotice("已复制最近 40 条诊断日志。");
                     } catch {
                       setCopyLogNotice("无法自动写入剪贴板，请手动选中复制。");
                     }
                   }}
                   disabled={timeline.length === 0}
                 >
-                  复制诊断日志
+                  复制日志
                 </button>
                 <button
                   type="button"
                   className="sd-btn-ghost"
                   onClick={() => {
                     onClearTimeline();
-                    setCopyLogNotice("已清空本地动作记录。");
+                    setCopyLogNotice("已清空本地记录。");
                   }}
                   disabled={timeline.length === 0}
                 >
@@ -1213,7 +1435,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                 </button>
               </div>
             </div>
-            <div className="sd-inline-group" style={{ marginBottom: 6 }}>
+            <div className="sd-inline-group" style={{ marginBottom: 4 }}>
               {(
                 [
                   ["all", `全部 (${timeline.length})`],
@@ -1254,7 +1476,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                         <div className="sd-list-head">
                           <span
                             className="sd-list-title"
-                            style={item.kind === "error" ? { color: "#dc2626" } : undefined}
+                            style={item.kind === "error" ? { color: "var(--sd-err)" } : undefined}
                           >
                             {item.title}
                           </span>

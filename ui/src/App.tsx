@@ -49,7 +49,7 @@ import {
 import { OverlayCanvas } from "./components/OverlayCanvas";
 import { SkydiveDock } from "./components/SkydiveDock";
 import { SkydiveOnboarding } from "./components/SkydiveOnboarding";
-import { SkydiveSettings } from "./components/SkydiveSettings";
+import { SkydiveSettings, type SettingsSection } from "./components/SkydiveSettings";
 import { INSTANT_PRESETS } from "./data/instantPresets";
 import { VoxPilotClient } from "./protocol/client";
 import { float32ToPcm16_24k } from "./protocol/media";
@@ -175,6 +175,7 @@ export const App: React.FC = () => {
   const [captureShield, setCaptureShieldState] = useState<boolean>(stored.captureShield);
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => !hasCompletedOnboarding());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [inputText, setInputText] = useState("");
   const [recording, setRecording] = useState(false);
   const [shareStream, setShareStream] = useState<MediaStream | null>(null);
@@ -182,7 +183,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.15",
+    appVersion: "0.3.16",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -1011,6 +1012,8 @@ export const App: React.FC = () => {
               replySize={replySize}
               allowedApp={state.preferences.allowed_app ?? ""}
               settingsOpen={settingsOpen}
+              guideOpen={settingsOpen && settingsSection === "guide"}
+              hasUpdate={Boolean(updateInfo?.updateAvailable)}
               lastReply={state.lastReply}
               pendingConfirm={state.pendingConfirm}
               inputRef={inputRef}
@@ -1024,7 +1027,22 @@ export const App: React.FC = () => {
               onCycleMode={handleCycleMode}
               onStop={handleEmergencyStop}
               onCycleSnap={handleCycleSnap}
-              onToggleSettings={() => setSettingsOpen((v) => !v)}
+              onOpenGuide={() => {
+                if (settingsOpen && settingsSection === "guide") {
+                  setSettingsOpen(false);
+                } else {
+                  setSettingsSection("guide");
+                  setSettingsOpen(true);
+                }
+              }}
+              onToggleSettings={() => {
+                if (settingsOpen && settingsSection !== "guide") {
+                  setSettingsOpen(false);
+                } else {
+                  setSettingsSection(updateInfo?.updateAvailable ? "model" : "general");
+                  setSettingsOpen(true);
+                }
+              }}
               onDismissReply={() => dispatch({ type: "set_reply", text: null })}
               onClearAllowedApp={() => handleUpdatePreferences({ allowed_app: "" })}
               onConfirmDecision={handleConfirmDecision}
@@ -1032,6 +1050,8 @@ export const App: React.FC = () => {
 
             {settingsOpen && (
               <SkydiveSettings
+                activeSection={settingsSection}
+                onSectionChange={setSettingsSection}
                 connection={state.connection}
                 connectionDetail={state.connectionDetail}
                 brainUrl={brainUrl}
@@ -1176,7 +1196,7 @@ export const App: React.FC = () => {
               <div className="sd-empty-stage">
                 <h2>说话或输入，VoxPilot 直接帮你操作电脑</h2>
                 <p>
-                  上方悬浮条支持随时在语音与文字间切换（Ctrl+D），连按两次 Esc 可随时急停。点右上角 ⚙ 可配置自定义指令、鼠标速度、模型密钥与手机配对链接。
+                  上方悬浮条支持随时在语音与文字间切换（Ctrl+D），连按两次 Esc 可随时急停。点右上角 ? 可查看使用指南与一键示例，点 ⚙ 可配置常用设置与模型密钥。
                 </p>
                 <div className="sd-chip-row" style={{ justifyContent: "center" }}>
                   {INSTANT_PRESETS.slice(0, 6).map((p) => (

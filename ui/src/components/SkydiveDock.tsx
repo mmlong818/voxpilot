@@ -15,6 +15,8 @@ interface SkydiveDockProps {
   replySize?: ReplyBubbleSize;
   allowedApp?: string;
   settingsOpen: boolean;
+  guideOpen?: boolean;
+  hasUpdate?: boolean;
   lastReply: string | null;
   pendingConfirm: ConfirmRequestData | null;
   inputRef?: React.RefObject<HTMLInputElement | null>;
@@ -24,20 +26,19 @@ interface SkydiveDockProps {
   onCycleMode: () => void;
   onStop: () => void;
   onCycleSnap: () => void;
+  onOpenGuide: () => void;
   onToggleSettings: () => void;
   onDismissReply: () => void;
   onClearAllowedApp?: () => void;
   onConfirmDecision: (confirmId: string, approved: boolean) => void;
 }
 
-const MODE_BADGE: Record<SessionMode, { label: string; title: string; style?: React.CSSProperties }> = {
-  drive: {
-    label: "代操作",
-    title: "当前：代操作模式（点击切换：代操作 → 只指路 → 后台）",
-  },
+const SPECIAL_MODE_BADGE: Partial<
+  Record<SessionMode, { label: string; title: string; style?: React.CSSProperties }>
+> = {
   guide: {
     label: "只指路",
-    title: "当前：只指路教学模式（绝不动鼠标，只在屏幕画圈讲解；点击切换）",
+    title: "当前为「只指路」教学模式（不动鼠标，仅画圈指引）；点击切换模式",
     style: {
       border: "1px solid rgba(14, 165, 233, 0.45)",
       background: "rgba(224, 242, 254, 0.9)",
@@ -46,7 +47,7 @@ const MODE_BADGE: Record<SessionMode, { label: string; title: string; style?: Re
   },
   background: {
     label: "后台",
-    title: "当前：后台静默模式（优先 UIA 无感操作不抢鼠标；点击切换）",
+    title: "当前为「后台」模式（尽量不抢真鼠标）；点击切换模式",
     style: {
       border: "1px solid rgba(139, 92, 246, 0.45)",
       background: "rgba(237, 233, 254, 0.9)",
@@ -55,7 +56,7 @@ const MODE_BADGE: Record<SessionMode, { label: string; title: string; style?: Re
   },
   "dry-run": {
     label: "演练",
-    title: "当前：安全演练模式（只展示不点击；点击切换）",
+    title: "当前为「演练」模式（只展示不真实点击）；点击切换模式",
   },
 };
 
@@ -77,6 +78,8 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   replySize = "normal",
   allowedApp = "",
   settingsOpen,
+  guideOpen = false,
+  hasUpdate = false,
   lastReply,
   pendingConfirm,
   inputRef,
@@ -86,6 +89,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   onCycleMode,
   onStop,
   onCycleSnap,
+  onOpenGuide,
   onToggleSettings,
   onDismissReply,
   onClearAllowedApp,
@@ -124,6 +128,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   const isWorking = lower.includes("work") || lower.includes("think") || lower.includes("wait");
   const isPaused = lower.includes("pause");
   const showStop = recording || liveOn || isWorking || Boolean(pendingConfirm);
+  const specialModeBadge = SPECIAL_MODE_BADGE[mode];
 
   const dotClass =
     connection !== "connected"
@@ -166,29 +171,31 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
             placeholder={
               connection === "connected"
                 ? liveOn
-                  ? "GPT 实时音视频看屏中…直接说话，或输入文字补充"
-                  : "说话或输入指令…（Ctrl+Space 呼出 / Esc×2 急停）"
-                : "输入指令或点右侧 ⚙ 连接大脑…"
+                  ? "正在听你说话… 也可直接打字补充"
+                  : "说话或输入指令，回车执行…"
+                : "正在连接内置大脑，也可点右侧 ⚙ 查看…"
             }
             aria-label="向 VoxPilot 输入指令"
           />
         </form>
 
-        <button
-          type="button"
-          className="sd-key-pill"
-          style={{
-            flexShrink: 0,
-            cursor: "pointer",
-            fontSize: 11,
-            padding: "3px 8px",
-            ...(MODE_BADGE[mode]?.style ?? {}),
-          }}
-          title={MODE_BADGE[mode]?.title ?? "点击切换运行模式"}
-          onClick={onCycleMode}
-        >
-          {MODE_BADGE[mode]?.label ?? mode}
-        </button>
+        {specialModeBadge && (
+          <button
+            type="button"
+            className="sd-key-pill"
+            style={{
+              flexShrink: 0,
+              cursor: "pointer",
+              fontSize: 11,
+              padding: "3px 8px",
+              ...(specialModeBadge.style ?? {}),
+            }}
+            title={specialModeBadge.title}
+            onClick={onCycleMode}
+          >
+            {specialModeBadge.label}
+          </button>
+        )}
 
         {allowedApp.trim() && (
           <button
@@ -203,7 +210,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
               background: "rgba(254, 243, 199, 0.85)",
               color: "#92400e",
             }}
-            title={`软沙箱已锁定仅操作「${allowedApp}」，点击解锁`}
+            title={`当前仅限操作「${allowedApp}」，点击解除锁定`}
             onClick={() => onClearAllowedApp?.()}
           >
             🔒 {allowedApp} ×
@@ -213,7 +220,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
         <button
           type="button"
           className={`sd-voice-btn ${recording || liveOn ? "is-listening" : ""}`}
-          title={recording || liveOn ? "点击波形停止实时语音" : "点击开始 GPT 实时音视频控制（Ctrl+D 切换）"}
+          title={recording || liveOn ? "点击停止语音" : "点击开始语音控制（快捷键 Ctrl+D）"}
           onClick={onToggleVoice}
         >
           {recording || liveOn ? (
@@ -225,7 +232,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
                 <span className="sd-wave-bar" />
                 <span className="sd-wave-bar" />
               </span>
-              <span>{liveOn ? "实时看屏中" : "聆听中"}</span>
+              <span>{liveOn ? "实时看屏" : "聆听中"}</span>
             </>
           ) : (
             <>
@@ -262,11 +269,36 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
 
         <button
           type="button"
-          className={`sd-icon-btn ${settingsOpen ? "is-active" : ""}`}
-          title="VoxPilot 设置"
+          className={`sd-icon-btn ${guideOpen ? "is-active" : ""}`}
+          title="使用指南与常用示例"
+          aria-label="使用指南"
+          aria-expanded={guideOpen}
+          onClick={onOpenGuide}
+        >
+          <svg
+            className="sd-svg-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9.5" />
+            <path d="M9.4 9.5a2.7 2.7 0 0 1 5.1 1c0 1.7-2.5 2.1-2.5 3.7" />
+            <circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          className={`sd-icon-btn ${settingsOpen && !guideOpen ? "is-active" : ""}`}
+          title={hasUpdate ? "设置（发现新版本可升级）" : "VoxPilot 设置"}
           aria-label="VoxPilot 设置"
-          aria-expanded={settingsOpen}
+          aria-expanded={settingsOpen && !guideOpen}
           onClick={onToggleSettings}
+          style={{ position: "relative" }}
         >
           <svg
             className="sd-svg-icon"
@@ -281,6 +313,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
+          {hasUpdate && <span className="sd-badge-dot" aria-hidden="true" />}
         </button>
       </div>
 

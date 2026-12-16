@@ -1,6 +1,6 @@
 [package]
 name = "voxpilot-desktop"
-version = "0.3.15"
+version = "0.3.16"
 description = "VoxPilot cross-platform desktop client (Tauri v2)"
 authors = ["mmlong818"]
 license = "MIT"
