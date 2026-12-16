@@ -139,6 +139,8 @@ class Executor:
         self.killswitch = killswitch or KillSwitch()
         self.live = live
         self.held = HeldState()
+        if hasattr(backend, "set_stop_check"):
+            backend.set_stop_check(lambda: self.killswitch.stopped)
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
         res = ExecResult(cmd)

@@ -279,7 +279,8 @@
         "brain": {"type": "string"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
-        "preferences": {"$ref": "#/$defs/SessionPreferencesUpdated"}
+        "preferences": {"$ref": "#/$defs/SessionPreferencesUpdated"},
+        "owner_proof": {"type": "string"}
       },
       "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local"}]
     },

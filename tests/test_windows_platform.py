@@ -214,9 +214,12 @@ def test_win32_sendinput_backend_full_event_coverage(monkeypatch):
     assert k_inp.ki.wVk == 0x25 and (k_inp.ki.dwFlags & win32.KEYEVENTF_EXTENDEDKEY)
     assert k_inp.ki.dwExtraInfo == _win32.OUR_TAG
 
-    # Unicode Chinese + emoji surrogate pair
+    # Unicode Chinese + emoji surrogate pair (sent per-character so Esc can stop mid-string)
+    before = len(sent_batches)
     be.post(OSEvent("unicode", text="你好😀"))
-    u_inps = sent_batches[-1]
+    u_batches = sent_batches[before:]
+    assert len(u_batches) == 3
+    u_inps = [i for batch in u_batches for i in batch]
     assert len(u_inps) == 8  # 2 BMP Chinese chars + 2 UTF-16 surrogates, down+up each
     assert all(i.ki.dwExtraInfo == _win32.OUR_TAG and i.ki.wVk == 0 for i in u_inps)
 

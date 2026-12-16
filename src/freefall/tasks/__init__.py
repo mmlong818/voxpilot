@@ -39,13 +39,14 @@ class Task:
 
 
 class TaskStore:
-    def __init__(self, path: str | Path = ":memory:", session: str = ""):
+    def __init__(self, path: str | Path = ":memory:", session: str = "", *, next_id=None):
         if str(path) != ":memory:":
             # Private like the brain's control socket, which shares this folder.
             Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
         self.session = session
+        self.next_id = next_id
 
     def close(self) -> None:
         self.db.close()
@@ -60,7 +61,8 @@ class TaskStore:
             self._deactivate()
             status = "active"
         cur = self.db.execute(
-            "INSERT INTO tasks (title, status, created, updated) VALUES (?,?,?,?)", (title, status, now, now)
+            "INSERT INTO tasks (id, title, status, created, updated) VALUES (?,?,?,?,?)",
+            (self.next_id() if self.next_id else None, title, status, now, now),
         )
         self.db.commit()
         self.log("task_add", title, cur.lastrowid)

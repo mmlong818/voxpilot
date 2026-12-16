@@ -1,0 +1,151 @@
+name: Upstream Security Watch (Freefall)
+
+on:
+  schedule:
+    # Runs every 12 hours: 01:00 UTC (09:00 CST) and 13:00 UTC (21:00 CST)
+    - cron: "0 1,13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-upstream-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Scan walidboulanouar/freefall for new security commits
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          baseline = json.loads(Path(".github/upstream-watch-baseline.json").read_text(encoding="utf-8"))
+          upstream = baseline["upstream_repo"]
+          last_sha = baseline["last_ported_sha"]
+          repo = os.environ["REPO"]
+
+          SECURITY_PATHS = (
+              "safety/",
+              "gate",
+              "egress",
+              "redact",
+              "privacy",
+              "server/",
+              "act/",
+              "clients/windows/",
+              "pyproject.toml",
+              "SECURITY.md",
+          )
+          SECURITY_KEYWORDS = re.compile(
+              r"\b(security|hardening|deny|bypass|guard|token|auth|cve|injection|escape|stop|"
+              r"confirm|owner|allowlist|csrf|ssrf|backtracking|uac|typeahead|password|mask|secret)\b",
+              re.I,
+          )
+
+          def gh_api(endpoint: str):
+              out = subprocess.check_output(["gh", "api", endpoint], text=True)
+              return json.loads(out)
+
+          commits = gh_api(f"repos/{upstream}/commits?per_page=25")
+          newer = []
+          for c in commits:
+              sha = c["sha"]
+              if sha.startswith(last_sha):
+                  break
+              newer.append(c)
+
+          if not newer:
+              print(f"No new upstream commits since {last_sha}. All clear.")
+              raise SystemExit(0)
+
+          sec_hits = []
+          for c in newer:
+              sha = c["sha"]
+              short = sha[:7]
+              msg_full = c["commit"]["message"]
+              title = msg_full.splitlines()[0]
+              date = c["commit"]["author"]["date"]
+              detail = gh_api(f"repos/{upstream}/commits/{sha}")
+              files = [f["filename"] for f in detail.get("files", [])]
+              sec_files = [fn for fn in files if any(k in fn for k in SECURITY_PATHS)]
+              keyword_hit = bool(SECURITY_KEYWORDS.search(msg_full))
+              if sec_files or keyword_hit:
+                  sec_hits.append({
+                      "sha": sha,
+                      "short": short,
+                      "date": date,
+                      "title": title,
+                      "url": c["html_url"],
+                      "sec_files": sec_files[:12],
+                  })
+
+          if not sec_hits:
+              print(f"Checked {len(newer)} new upstream commit(s); none matched security criteria.")
+              raise SystemExit(0)
+
+          newest_short = sec_hits[0]["short"]
+          issue_title = "[Upstream Security Watch] 上游 freefall 新增安全更新待评估"
+
+          rows = []
+          for h in sec_hits:
+              f_list = ", ".join(f"`{x}`" for x in h["sec_files"][:6]) or "(message keyword match)"
+              rows.append(f"| [`{h['short']}`]({h['url']}) | {h['date']} | {h['title']} | {f_list} |")
+
+          body = "\n".join([
+              f"自动安全巡检发现上游仓库 `{upstream}` 自基线 `{last_sha}` 以来有 **{len(sec_hits)} 条安全相关提交**（最新 `{newest_short}`）：",
+              "",
+              "| 提交 | 时间 (UTC) | 摘要 | 涉及安全/核心文件 |",
+              "| :--- | :--- | :--- | :--- |",
+              *rows,
+              "",
+              "### 建议处理流程",
+              "1. 评估上述提交是否影响 VoxPilot（特别是 `safety/gate.py`、`safety/egress.py`、`server/`、`act/win32.py`、`clients/windows/` 与 `pyproject.toml`）。",
+              "2. 完成移植与离线单测后，同步更新 `.github/upstream-watch-baseline.json` 中的 `last_ported_sha` 并关闭本 Issue。",
+              "",
+              f"<!-- upstream-watch-latest:{newest_short} -->",
+          ])
+
+          # Ensure `security` label exists (best-effort)
+          subprocess.run(
+              ["gh", "label", "create", "security", "--color", "d93f0b", "--description", "Security hardening & upstream sync", "--repo", repo],
+              check=False,
+              stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL,
+          )
+
+          existing = json.loads(subprocess.check_output(
+              ["gh", "issue", "list", "--repo", repo, "--state", "open", "--label", "security", "--json", "number,title,body", "--limit", "20"],
+              text=True,
+          ))
+          target = next((i for i in existing if i["title"] == issue_title), None)
+          if target is not None:
+              marker = f"<!-- upstream-watch-latest:{newest_short} -->"
+              if marker in (target.get("body") or ""):
+                  print(f"Issue #{target['number']} already up to date with {newest_short}.")
+                  raise SystemExit(0)
+              subprocess.check_call(
+                  ["gh", "issue", "edit", str(target["number"]), "--repo", repo, "--body", body]
+              )
+              subprocess.check_call(
+                  ["gh", "issue", "comment", str(target["number"]), "--repo", repo, "--body", f"巡检检测到新的上游安全提交（最新 `{newest_short}`），已刷新上方清单。"]
+              )
+              print(f"Updated security watch issue #{target['number']} with {newest_short}.")
+          else:
+              subprocess.check_call(
+                  ["gh", "issue", "create", "--repo", repo, "--title", issue_title, "--label", "security", "--body", body]
+              )
+              print(f"Created new security watch issue for {newest_short}.")
+          PY

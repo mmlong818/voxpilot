@@ -65,6 +65,7 @@ CONFIG_PATHS = [
 CWD_CONFIG_UNTRUSTED = frozenset({
     "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
     "confirmations", "app_notes", "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    "allowed_providers", "allowed_deciders",
 })
 
 
@@ -143,6 +144,9 @@ class Config:
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
     confirmations: bool = True
+    # Explicit extra providers/deciders callers (e.g. MCP / Live) may select.
+    allowed_providers: list[str] = field(default_factory=list)
+    allowed_deciders: list[str] = field(default_factory=list)
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and

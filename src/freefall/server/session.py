@@ -56,7 +56,7 @@ def _point(value):
 
 
 class Session:
-    def __init__(self, cfg, ws=None, *, host_exec: bool = False):
+    def __init__(self, cfg, ws=None, *, host_exec: bool = False, task_ids=None):
         self.ws = ws
         self.local = ws is None
         self.host_exec = bool(host_exec)
@@ -64,7 +64,10 @@ class Session:
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
-        self.tasks = TaskStore()
+        self._task_ids = task_ids
+        self.tasks = TaskStore(next_id=task_ids)
+        self.owner = False
+        self.owner_proof = None
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -232,7 +235,7 @@ class Session:
         self.stopped.clear()
         self.last_scroll = None
         old_tasks = self.tasks
-        self.tasks = TaskStore()
+        self.tasks = TaskStore(next_id=self._task_ids)
         old_tasks.close()
         await self.emit("session.memory.reset", ok=True)
         await self.label("Listening")
@@ -287,6 +290,7 @@ class Session:
             provider=self.cfg.provider,
             decider=self.cfg.decider,
             preferences=self.preferences_dict(),
+            **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
 
@@ -710,6 +714,14 @@ class Session:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider)
+        if provider is not None:
+            from ..safety import egress
+
+            provider = egress.check("provider", provider, self.cfg)
+        if decider is not None:
+            from ..safety import egress
+
+            decider = egress.check("decider", decider, self.cfg)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
@@ -904,6 +916,10 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
+        if provider is not None and str(provider).strip():
+            from ..safety import egress
+
+            provider = egress.check("live provider", provider, cfg)
         chosen_live = self._pick_live_provider(provider)
         try:
             backend = make_backend(chosen_live, cfg, silence_ms=cfg.live_silence_ms)

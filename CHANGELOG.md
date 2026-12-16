@@ -2,6 +2,13 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.11] — 2026-12-16 (Security Hardening + Automated Upstream Watchdog)
+- **SafetyGate Hardening**: Block interpreter-driven remote fetches (`python -c "$(curl ...)"`, `node -e`, `curl | pwsh`), Windows `cmd.exe` `^` caret obfuscation, `iex(...)`, `[scriptblock]::Create(...)`, `%COMSPEC%` / `$env:ComSpec`, `wmic shadowcopy delete`, and bash `$'...'` ANSI-C NUL truncation; prevent prompt injection from spawning `voxpilot` / `freefall` CLI agents with safety checks disabled.
+- **Provider Egress Allowlist (`safety/egress.py`)**: Restrict caller-requested providers/deciders/Live endpoints to user-configured targets or strictly local/loopback backends (and prevent repo-local `freefall.toml` from loosening allowlists).
+- **Bidirectional HMAC Owner Token & Monotonic Task IDs**: Verify single-use nonce HMAC-SHA256 proofs when launched with `VOXPILOT_OWNER_TOKEN` / `FREEFALL_OWNER_TOKEN`, and guarantee task IDs never repeat across reconnected sessions.
+- **Windows Interruptible Typing & Anti-Typeahead Confirmations**: `Win32Backend` now types Unicode text character-by-character with per-character stop checks (`Esc` × 2 halts mid-string); CLI confirmations flush buffered stdin (`safety/terminal.py`) and desktop confirmation cards enforce a 450ms anti-typeahead guard.
+- **12-Hour Automated Upstream Security Watchdog**: Added `.github/workflows/upstream-security-watch.yml` to scan `walidboulanouar/freefall` every 12 hours and automatically open/update a `security` Issue whenever new upstream security fixes appear.
+
 ## [v0.3.10] — 2026-12-16 (Public Open-Source Release)
 - **Open-Source Alternative to OpenAI Skydive (MIT)**: Built on top of `walidboulanouar/freefall` (MIT) with full Windows adaptation, Tauri v2 + `--onedir` standalone Brain, native Rust Windows worker (`clients/windows/`), and all-in-one `.exe` / `.msi` installers (~23 MB, no Python required).
 - **Skydive-Style UI & 3-Step Onboarding**: Minimal top-center floating pill (`Ctrl + Space`), voice/text toggle (`Ctrl + D`), customizable reply bubbles, transparent click-through overlay with `ttl_ms` auto-expiration, and 3-step setup wizard.

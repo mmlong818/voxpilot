@@ -130,13 +130,18 @@ class Win32Backend:
 
     name = "sendinput"
 
-    def __init__(self, *, user32=None) -> None:
+    def __init__(self, *, user32=None, should_stop=None, char_delay_s: float | None = None) -> None:
         ensure_dpi_aware()
         self._user32 = user32 if user32 is not None else ctypes.WinDLL("user32", use_last_error=True)
+        self._should_stop = should_stop
+        self._char_delay_s = char_delay_s if char_delay_s is not None else (0.012 if user32 is None else 0.0)
         send_input = getattr(self._user32, "SendInput", None)
         if send_input is not None and hasattr(send_input, "argtypes"):
             send_input.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
             send_input.restype = wintypes.UINT
+
+    def set_stop_check(self, fn) -> None:
+        self._should_stop = fn
 
     def _dispatch(self, inputs: list[INPUT]) -> None:
         if not inputs:
@@ -251,15 +256,21 @@ class Win32Backend:
             return
         if e.kind == "unicode":
             self._ensure_target_window_focused()
-            units = (e.text or "").encode("utf-16-le")
-            inputs = []
-            for i in range(0, len(units), 2):
-                code_unit = units[i] | (units[i + 1] << 8)
-                inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
-                inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-            self._dispatch(inputs)
-            if inputs:
-                time.sleep(0.004)
+            text = e.text or ""
+            should_stop = getattr(self, "_should_stop", None)
+            char_delay = float(getattr(self, "_char_delay_s", 0.0) or 0.0)
+            for idx, ch in enumerate(text):
+                if should_stop is not None and should_stop():
+                    return
+                units = ch.encode("utf-16-le")
+                inputs = []
+                for i in range(0, len(units), 2):
+                    code_unit = units[i] | (units[i + 1] << 8)
+                    inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
+                    inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+                self._dispatch(inputs)
+                if char_delay > 0 and idx + 1 < len(text):
+                    time.sleep(char_delay)
             return
         raise ValueError(f"unknown event kind {e.kind}")
 

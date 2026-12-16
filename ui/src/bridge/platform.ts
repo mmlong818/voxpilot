@@ -209,7 +209,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.10",
+    appVersion: "0.3.11",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,

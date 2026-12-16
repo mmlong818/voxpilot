@@ -132,8 +132,9 @@ def test_unicode_types_utf16_code_units_without_layout(backend):
     from freefall.act.events import OSEvent
 
     b, sent = backend
+    before = len(sent)
     b.post(OSEvent("unicode", text="a\U0001F600"))
-    inputs = sent[-1]
+    inputs = [i for batch in sent[before:] for i in batch]
     assert len(inputs) == 6
     assert [i.ki.wScan for i in inputs] == [0x61, 0x61, 0xD83D, 0xD83D, 0xDE00, 0xDE00]
     assert [i.ki.dwFlags for i in inputs] == [

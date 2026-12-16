@@ -7,8 +7,11 @@ user profile's ACLs, and every request must carry that token.
 """
 
 import asyncio
+import functools
+import hashlib
 import hmac
 import ipaddress
+import itertools
 import json
 import os
 import secrets
@@ -26,6 +29,27 @@ from .session import Session
 
 AUTH_SUBPROTOCOL_PREFIX = "voxpilot-auth."
 APP_SUBPROTOCOL = "voxpilot.v1"
+OWNER_TOKEN_ENVS = ("VOXPILOT_OWNER_TOKEN", "FREEFALL_OWNER_TOKEN")
+OWNER_APP_ROLE = b"freefall owner app\n"
+OWNER_BRAIN_ROLE = b"freefall owner brain\n"
+
+
+def take_owner_token() -> str | None:
+    """Read and pop the per-launch owner token from env so child processes never inherit it."""
+    token = None
+    for env_name in OWNER_TOKEN_ENVS:
+        val = os.environ.pop(env_name, None)
+        if token is None and val and len(val) >= 32:
+            token = val
+    return token
+
+
+def owner_proof(token: str, role: bytes, nonce: str) -> str:
+    return hmac.new(token.encode(), role + nonce.encode(), hashlib.sha256).hexdigest()
+
+
+def _valid_nonce(nonce) -> bool:
+    return isinstance(nonce, str) and 32 <= len(nonce) <= 128 and nonce.isascii() and nonce.isalnum()
 
 
 def is_loopback_host(host: str) -> bool:
@@ -96,11 +120,34 @@ def socket_path(port):
 
 
 class Hub:
-    def __init__(self, cfg, *, remote_token: str | None = None, host_exec: bool = False):
+    def __init__(self, cfg, *, remote_token: str | None = None, host_exec: bool = False, owner_token: str | None = None):
         self.cfg = cfg
         self.sessions = set()
         self.remote_token = remote_token.strip() if isinstance(remote_token, str) and remote_token.strip() else None
         self.host_exec = bool(host_exec)
+        self._owner_token = owner_token if isinstance(owner_token, str) and len(owner_token) >= 32 else None
+        self.task_ids = functools.partial(next, itertools.count(1))
+        self._nonces: set[str] = set()
+
+    @property
+    def owner_only(self) -> bool:
+        return self._owner_token is not None
+
+    def owner_proof(self, data: dict) -> str | None:
+        """Verify client HMAC proof and return the brain's counter-proof; pops all owner fields."""
+        nonce = data.pop("owner_nonce", None)
+        presented = data.pop("owner_proof", None)
+        data.pop("owner_token", None)
+        token = self._owner_token
+        if token is None or not _valid_nonce(nonce) or not isinstance(presented, str) or nonce in self._nonces:
+            return None
+        if not hmac.compare_digest(presented.encode(), owner_proof(token, OWNER_APP_ROLE, nonce).encode()):
+            return None
+        self._nonces.add(nonce)
+        return owner_proof(token, OWNER_BRAIN_ROLE, nonce)
+
+    def is_owner(self, data: dict) -> bool:
+        return self.owner_proof(data) is not None
 
     async def websocket(self, ws):
         req_path = urlsplit(getattr(ws.request, "path", "") or "").path
@@ -112,7 +159,7 @@ class Hub:
             if not presented or not hmac.compare_digest(presented, self.remote_token):
                 await ws.close(1008, "unauthorized")
                 return
-        s = Session(self.cfg, ws, host_exec=self.host_exec)
+        s = Session(self.cfg, ws, host_exec=self.host_exec, task_ids=self.task_ids)
         try:
             raw = await asyncio.wait_for(ws.recv(), 10)
             if not isinstance(raw, str):
@@ -122,6 +169,12 @@ class Hub:
                 raise ValueError
             if first["type"] != "session.create":
                 raise ValueError
+            proof = self.owner_proof(first["data"])
+            if self.owner_only and proof is None:
+                await ws.close(1008, "owner proof required")
+                return
+            s.owner = proof is not None
+            s.owner_proof = proof
             await s.create(first["data"])
             self.sessions.add(s)
             async for msg in ws:
@@ -232,7 +285,7 @@ async def serve(
         )
     if host_exec and not is_loopback_host(host):
         raise ValueError("refusing --host-exec on non-loopback host")
-    hub = Hub(cfg, remote_token=token, host_exec=host_exec)
+    hub = Hub(cfg, remote_token=token, host_exec=host_exec, owner_token=take_owner_token())
     path = socket_path(port)
     cleaned_origins = [o.strip() for o in (allow_origins or []) if o and o.strip()]
     if cleaned_origins:

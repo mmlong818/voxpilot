@@ -36,10 +36,12 @@ from ..decide.local import LocalDecider, risky
 from ..types import Frame
 
 # Running a script straight from the network, however it is spelled:
-# piped into a shell (with or without wrappers like env/xargs/nohup/sudo),
-# or passed via $(...), <(...), `...` to sh/bash/zsh/eval/source.
+# piped into a shell or interpreter (with or without wrappers like env/xargs/nohup/sudo),
+# or passed via $(...), <(...), `...` to sh/bash/zsh/eval/source/python/node/ruby/perl/pwsh.
 _SHELL = r"(?:(?:ba|z|da|k|a|c|tc|mk|ya)?sh|fish)\b"
-_FETCH = r"\b(?:curl|wget)\b"
+_INTERP = r"(?:python[\d.]*|py|node|deno|bun|ruby|perl|php|lua)(?:\.exe)?\b"
+_PS = r"(?:powershell|pwsh)(?:\.exe)?\b"
+_FETCH = r"\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b"
 _WRAP = (
     r"(?:env|command|exec|nohup|xargs|busybox|nice|setsid|time|stdbuf|timeout|sudo|doas|"
     r"caffeinate|unbuffer)"
@@ -49,39 +51,123 @@ _TARGET = (
     rf"[({{]?\s*(?:(?:[\w./-]*/)?{_WRAP}\b[^|;&()\r\n]*?\s)?"
     rf"(?:(?:[\w./-]*/)?{_SHELL}|\$\{{?SHELL\b)"
 )
+_INTERP_TARGET = (
+    rf"[({{]?\s*(?:(?:[\w./-]*/)?{_WRAP}\b[^|;&()\r\n]*?\s)?"
+    rf"(?:(?:[\w./-]*/)?(?:{_INTERP}|{_PS}))"
+)
 _OPEN = r"(?:\$\(|<\(|(?<![\w\]])=\(|`)"
 _STARTER = rf"(?:\b{_SHELL}|\beval\b|\bsource\b|(?:^|(?<=[\s;&|(]))\.(?=\s))"
+_INTERP_RUNS = rf"(?<!-)\b(?:{_INTERP}|{_PS})(?:\s++-[\w-]++)*+\s++[\"']?{_OPEN}[^)`]*?{_FETCH}"
 _BETWEEN = (
     rf"(?:(?!{_OPEN}|{_STARTER})[^;&|\r\n]"
     r"|(?:\$\(|<\(|(?<![\w\]])=\()[^)]*\)|`[^`]*`)*?"
 )
 _REMOTE_SCRIPT = (
-    rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*{_TARGET}"
+    rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_TARGET}"
     rf"|{_STARTER}{_BETWEEN}{_OPEN}[^)`]*?{_FETCH}"
+    rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
+    rf"|{_INTERP_RUNS}"
 )
 DENY_TEXT = re.compile(
     r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
     rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I | re.M,
 )
-# Match command positions (including shell wrappers and pipelines) instead
-# of blocking ordinary prose such as "please format the report".
+# Match command positions (including shell wrappers, %COMSPEC%, $env:ComSpec,
+# iex(...), [scriptblock]::Create(...), wmic shadowcopy delete) instead of
+# blocking ordinary prose such as "please format the report".
+_WIN_COMMANDS = (
+    r"(?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher|remove-item|ri|rm|clear-disk|"
+    r"initialize-disk|format-volume|remove-partition|remove-volume|stop-computer|restart-computer|stop-process|"
+    r"invoke-expression|iex|format|sc|reg|vssadmin|wmic)(?:\.exe|\.com)?\b"
+)
+_WIN_SHELL = (
+    r"(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
+    rf"(?:(?:\s*+[/-](?!{_WIN_COMMANDS})[\w:]++)++\s*+|(?:\s*+[/-][\w:]++)++\s++|\s++))"
+)
 WINDOWS_DENY_TEXT = re.compile(
-    r"""(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s+(?:[/-]\w+\s+)*)\s*
-        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})\s*+"""
+    r"""
+        @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;"']|$)
+          | (?:invoke-expression|iex)\s*+\(
+          | \[scriptblock\]::create\s*+\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
+          | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
-        )""",
+        )
+      | =\s*+(?:invoke-expression|iex)(?=[\s(])""",
     re.I | re.X,
 )
+_CARET = re.compile(r"(?<![\"'/])\^")
+_CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
+
+
+def windows_deny(text: str) -> bool:
+    """Check WINDOWS_DENY_TEXT on raw text and again after stripping cmd.exe `^` escapes."""
+    if WINDOWS_DENY_TEXT.search(text):
+        return True
+    return "^" in text and bool(WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
+
+
+LINE_BREAKS = frozenset("\n\r\x03\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+_BREAKS = "".join(LINE_BREAKS)
+
+# Prevent prompt injection from spawning another VoxPilot/Freefall agent or disabling checks.
+_AGENT_CLI = re.compile(
+    rf"""(?:\A|(?<=[\s;&|(`'"{_BREAKS}]))
+        (?:
+            (?:[\w.~:%$-]*[\\/])*(?:python[\d.]*|py)(?:\.exe)?['"]?(?:\s+-[\w.]+)*
+            \s+-m\s+(?:freefall|voxpilot)(?:\.cli)?
+          | (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
+            (?:['"][^'"{_BREAKS}]*[\\/]|(?:[\w.~:%$-]*[\\/])*)(?:freefall|voxpilot)(?:-client|-brain)?(?:\.exe)?['"]?
+        )
+        \s+(?:run|serve|connect|mcp)\b""",
+    re.I | re.X,
+)
+_COMMAND_LEAD = frozenset(" \t'\"(`")
+_COMMAND_END = re.compile(rf"[;&|`){_BREAKS}]")
+_QUOTED = re.compile(rf"""'[^'{_BREAKS}]*'|"[^"{_BREAKS}]*\"""")
+_CHECKS_OFF = re.compile(
+    r"""(?<!\S)(?:--y[\w-]*|--no-c[\w-]*|--confirmations(?:\s+|=)['"]?off\b|--confirm(?:\s+|=)['"]?yes\b)""",
+    re.I,
+)
+_CONTINUATION = re.compile(rf"\\[{_BREAKS}]")
+
+
+def at_command_position(text: str, start: int) -> bool:
+    """Linear check for whether a shell starts a new command at `text[start]`."""
+    j = start
+    while j > 0 and (text[j - 1] in _COMMAND_LEAD or text[j - 1].isspace()):
+        j -= 1
+    if j == 0 or text[j - 1] in ";&|" or text[j - 1] in LINE_BREAKS:
+        return True
+    if text[j - 1] == "$" and text[j : j + 1] == "(":
+        return True
+    return any(ch in LINE_BREAKS for ch in text[j:start])
+
+
+def starts_agent_command(text: str) -> str | None:
+    """Return 'deny' if text launches VoxPilot/Freefall with safety checks off, 'confirm' if it launches at all, else None."""
+    found = None
+    for t in dict.fromkeys(_CONTINUATION.sub("", v) for v in (text, normalize_for_deny(text))):
+        masked = _QUOTED.sub(lambda q: re.sub(r"[;&|`)]", " ", q.group()), t)
+        for m in _AGENT_CLI.finditer(t):
+            end = _COMMAND_END.search(masked, m.end())
+            args = t[m.end() : end.start() if end else len(t)]
+            if at_command_position(t, m.start()) and _CHECKS_OFF.search(args):
+                return "deny"
+            found = "confirm"
+    return found
+
+
 # Windows: Shift+Delete deletes files without the Recycle Bin.
 WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
 # Quit / close shortcuts always ask so the AI never closes unsaved work unexpectedly.
@@ -97,14 +183,27 @@ WINDOWS_CLOSE_QUIT_COMBOS = [
 SEND_COMBOS = [{"cmd", "return"}, {"cmd", "shift", "d"}]
 WINDOWS_SEND_COMBOS = [{"control", "return"}, {"option", "s"}]
 
+_ANSI_C = re.compile(r"\$'((?:[\w./-]|\\x[0-9a-fA-F]{1,2}+|\\[0-7]{1,3}+)*+)'")
+_ANSI_C_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})")
+_ANSI_C_KEEP = re.compile(r"[\w./-]")
+
+
+def _ansi_c_char(m: re.Match) -> str:
+    ch = chr(int(m.group(1), 16) if m.group(1) else int(m.group(2), 8))
+    return ch if ch == "\0" or _ANSI_C_KEEP.fullmatch(ch) else "_"
+
+
+def _ansi_c_body(m: re.Match) -> str:
+    return _ANSI_C_ESCAPE.sub(_ansi_c_char, m.group(1)).split("\0", 1)[0]
+
 
 def normalize_for_deny(text: str) -> str:
     """Undo shell obfuscation for the deny check only; the typed text is unchanged."""
     out = re.sub(r"\$\{IFS\}|\$IFS", " ", text)
     # A backslash before a line break continues the command on the next line.
     out = re.sub(r"\\\r?\n", " ", out)
-    # Quotes inside or around a bare word vanish in the shell: ba''sh, 'sh', $'curl'.
-    out = re.sub(r"\$'([\w./-]*)'", r"\1", out)
+    # Decode $'...' ANSI-C hex/octal escapes and truncate at the first NUL byte.
+    out = _ANSI_C.sub(_ansi_c_body, out)
     out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
     # The shell drops a backslash before a letter or digit: s\udo runs sudo.
     return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
@@ -192,9 +291,14 @@ class SafetyGate:
             # The Windows check reads the raw text: normalize_for_deny drops
             # backslashes, which are path separators on Windows.
             if DENY_TEXT.search(normalize_for_deny(text)) or (
-                    sys.platform == "win32" and WINDOWS_DENY_TEXT.search(text)):
+                    sys.platform == "win32" and windows_deny(text)):
                 return Verdict("deny", "dangerous shell text")
-            if "\n" in text or "\r" in text:
+            agent = starts_agent_command(text)
+            if agent == "deny":
+                return Verdict("deny", "starts another VoxPilot/Freefall agent with safety checks off")
+            if agent == "confirm":
+                return Verdict("confirm", "starts another VoxPilot/Freefall agent")
+            if any(ch in LINE_BREAKS for ch in text):
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
         if cmd.verb == "press":
@@ -315,9 +419,11 @@ class SafetyGate:
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
+    from .terminal import ask_line
+
     prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
     try:
-        answer = await asyncio.wait_for(asyncio.to_thread(input, prompt), timeout=60)
+        answer = await asyncio.wait_for(asyncio.to_thread(ask_line, prompt), timeout=60)
     except Exception:
         return False
     return answer.strip().lower() in {"y", "yes"}

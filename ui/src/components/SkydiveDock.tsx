@@ -55,9 +55,17 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   onConfirmDecision,
 }) => {
   const [countdown, setCountdown] = useState<number>(pendingConfirm?.countdown_s ?? 15);
+  const [confirmReady, setConfirmReady] = useState<boolean>(false);
 
   useEffect(() => {
-    if (!pendingConfirm) return;
+    if (!pendingConfirm) {
+      setConfirmReady(false);
+      return;
+    }
+    setConfirmReady(false);
+    // Anti-typeahead guard: prevent a stray Enter/Space pressed right as the card pops up
+    // from accidentally approving a high-risk action.
+    const readyTimer = window.setTimeout(() => setConfirmReady(true), 450);
     setCountdown(Math.max(1, Math.round(pendingConfirm.countdown_s)));
     const timer = window.setInterval(() => {
       setCountdown((prev) => {
@@ -69,7 +77,10 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
         return prev - 1;
       });
     }, 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(readyTimer);
+      window.clearInterval(timer);
+    };
   }, [pendingConfirm, onConfirmDecision]);
 
   const lower = label.toLowerCase();
@@ -224,9 +235,13 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
             <button
               type="button"
               className="sd-btn-primary"
-              onClick={() => onConfirmDecision(pendingConfirm.confirm_id, true)}
+              disabled={!confirmReady}
+              onClick={() => {
+                if (!confirmReady) return;
+                onConfirmDecision(pendingConfirm.confirm_id, true);
+              }}
             >
-              确认并继续
+              {confirmReady ? "确认并继续" : "请先核对…"}
             </button>
           </div>
         </div>
