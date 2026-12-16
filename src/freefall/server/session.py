@@ -99,6 +99,10 @@ class Session:
         self.model_speed = "default"
         self.keep_focus = "automatic"
         self.allowed_app = ""
+        self.privacy_mask_passwords = True
+        self.privacy_masked_apps = ""
+        self.smart_vad = True
+        self.last_task_steps: tuple[str, list[str]] | None = None
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -222,6 +226,27 @@ class Session:
                 self.allowed_app = cleaned
             else:
                 raise ValueError("invalid allowed_app")
+        if "privacy_mask_passwords" in data:
+            if not isinstance(data["privacy_mask_passwords"], bool):
+                raise ValueError("invalid privacy_mask_passwords")
+            self.privacy_mask_passwords = data["privacy_mask_passwords"]
+        if "privacy_masked_apps" in data:
+            val = data["privacy_masked_apps"]
+            if val is None:
+                self.privacy_masked_apps = ""
+            elif isinstance(val, str):
+                cleaned = val.strip()[:400]
+                if cleaned and not cleaned.isprintable():
+                    raise ValueError("invalid privacy_masked_apps")
+                self.privacy_masked_apps = cleaned
+            else:
+                raise ValueError("invalid privacy_masked_apps")
+        if "smart_vad" in data:
+            if not isinstance(data["smart_vad"], bool):
+                raise ValueError("invalid smart_vad")
+            self.smart_vad = data["smart_vad"]
+            if self.live is not None:
+                self.live.smart_vad = self.smart_vad
         if "mode" in data:
             next_mode = data["mode"]
             if next_mode != self.mode:
@@ -238,6 +263,9 @@ class Session:
             "keep_focus": self.keep_focus,
             "confirmations": self.confirmations,
             "allowed_app": self.allowed_app,
+            "privacy_mask_passwords": self.privacy_mask_passwords,
+            "privacy_masked_apps": self.privacy_masked_apps,
+            "smart_vad": self.smart_vad,
         }
 
     async def reset_memory(self):
@@ -282,7 +310,20 @@ class Session:
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
             self.confirmations = False
-        self.apply_preferences({k: v for k, v in data.items() if k in ("custom_instructions", "mouse_speed", "model_speed", "keep_focus", "allowed_app")})
+        self.apply_preferences({
+            k: v
+            for k, v in data.items()
+            if k in (
+                "custom_instructions",
+                "mouse_speed",
+                "model_speed",
+                "keep_focus",
+                "allowed_app",
+                "privacy_mask_passwords",
+                "privacy_masked_apps",
+                "smart_vad",
+            )
+        })
         self._loop = asyncio.get_running_loop()
         if self.host_exec:
             try:
@@ -324,6 +365,17 @@ class Session:
         except Exception:
             pass
 
+    def _host_mask_provider(self, img, display):
+        from ..privacy import collect_windows_sensitive_rects, parse_masked_apps
+
+        return collect_windows_sensitive_rects(
+            display,
+            img.width,
+            img.height,
+            mask_passwords=self.privacy_mask_passwords,
+            masked_apps=parse_masked_apps(self.privacy_masked_apps),
+        )
+
     def _start_host_capture(self):
         try:
             from ..capture.backends import make_backend
@@ -340,6 +392,7 @@ class Session:
                 max_edge=self.cfg.max_edge,
                 jpeg_quality=self.cfg.jpeg_quality,
                 gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
+                mask_provider=self._host_mask_provider,
             ).start()
         except Exception as exc:
             self.last_error = f"host capture unavailable: {type(exc).__name__}: {exc}"[:300]
@@ -594,8 +647,43 @@ class Session:
                     else:
                         self.stopped.discard(key)
                     await self.publish_tasks()
+            case "routine.list":
+                await self.publish_routines()
+            case "routine.save":
+                from ..routines import RoutineStore
+
+                store = RoutineStore.in_data_dir(self.cfg.data_dir)
+                if d.get("from_last"):
+                    if not self.last_task_steps:
+                        raise ValueError("尚无最近成功任务可保存为快捷剧本")
+                    last_title, last_steps = self.last_task_steps
+                    name = str(d.get("name") or last_title).strip()[:80]
+                    triggers = d.get("triggers") or [name]
+                    store.save(name, triggers, last_steps)
+                else:
+                    name = str(d.get("name") or "").strip()
+                    triggers = d.get("triggers") or ([name] if name else [])
+                    steps = d.get("steps") or []
+                    store.save(name, triggers, steps)
+                await self.publish_routines()
+            case "routine.delete":
+                from ..routines import RoutineStore
+
+                RoutineStore.in_data_dir(self.cfg.data_dir).delete(str(d.get("name") or ""))
+                await self.publish_routines()
             case _:
                 raise ValueError("unknown event")
+
+    async def publish_routines(self):
+        from ..routines import RoutineStore
+
+        items = RoutineStore.in_data_dir(self.cfg.data_dir).list()
+        await self.emit(
+            "routines.updated",
+            routines=items,
+            can_save_last=bool(self.last_task_steps and self.last_task_steps[1]),
+            last_title=self.last_task_steps[0] if self.last_task_steps else "",
+        )
 
     def describe(self, t):
         if t is None:
@@ -647,6 +735,13 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        if self.host_exec and sys.platform == "win32" and not guide:
+            self._refresh_host_elements()
+        use_elements = (
+            self.elements
+            if (self.target_app or (self.host_exec and self.elements.latest is not None)) and not self.local
+            else None
+        )
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, provider_cfg),
             decider=decision,
@@ -657,7 +752,7 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=use_elements,
             telemetry=self.telemetry,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
@@ -680,6 +775,29 @@ class Session:
                     b.hints.append(catalog_hint)
             except Exception:
                 pass
+            if sys.platform == "win32":
+                try:
+                    from ..act.ax import cursor_element_hint
+
+                    newest = self.ring.newest()
+                    cur_hint = cursor_element_hint(
+                        newest.display if newest else None,
+                        newest.width if newest else 0,
+                        newest.height if newest else 0,
+                    )
+                    if cur_hint:
+                        pt_str = (
+                            f"({cur_hint['frame_x']}, {cur_hint['frame_y']})"
+                            if "frame_x" in cur_hint
+                            else f"({cur_hint['x']}, {cur_hint['y']})"
+                        )
+                        el_desc = f" on {cur_hint['element']}" if cur_hint.get("element") else ""
+                        b.hints.append(
+                            f"User mouse cursor is currently pointing at {pt_str}{el_desc}. "
+                            "If the user refers to 'this/here/这里/这个', target that location/element."
+                        )
+                except Exception:
+                    pass
         if self.custom_instructions:
             b.hints.append("User custom instructions (standing preferences): " + self.custom_instructions)
         if self.allowed_app:
@@ -709,6 +827,27 @@ class Session:
             ))
         return b
 
+    def _refresh_host_elements(self) -> None:
+        """Scan the Windows foreground window via UIA into `self.elements` (bounded <180ms)."""
+        try:
+            frame = self.ring.newest()
+            if frame is None:
+                return
+            from ..act.ax import foreground_elements
+
+            els, _ = foreground_elements(frame.width, frame.height, frame.display, max_elements=80, time_budget_s=0.16)
+            if els:
+                self.elements.receive(
+                    {
+                        "table": f"win_{frame.seq}",
+                        "frame_seq": frame.seq,
+                        "frame": [frame.width, frame.height],
+                        "elements": els,
+                    }
+                )
+        except Exception:
+            pass
+
     def idle(self):
         if self.stopping or self.job and not self.job.done():
             raise ValueError("busy, stop the active task first")
@@ -732,6 +871,12 @@ class Session:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider)
+            if (mode or self.mode) != "guide":
+                from ..routines import RoutineStore
+
+                matched_routine = RoutineStore.in_data_dir(self.cfg.data_dir).match(text)
+                if matched_routine is not None:
+                    return self.start_routine(text, matched_routine, mode, decider)
         if provider is not None:
             from ..safety import egress
 
@@ -784,6 +929,13 @@ class Session:
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
             self.tasks.note(result.summary or result.status, t.id)
+            if result.status == "done" and not b.cfg.guide:
+                from ..routines import extract_replayable_steps
+
+                steps = extract_replayable_steps(b.confirmed)
+                if steps:
+                    self.last_task_steps = (t.title[:80], steps)
+                    await self.publish_routines()
             if result.status != "done":
                 self.stopped.add(t.id)
                 loop_reason = getattr(b, "_loop_guard_reason", None)
@@ -809,6 +961,45 @@ class Session:
             msg = f"执行失败：{detail}" if (self.host_exec and detail) else "Task failed"
             self.tasks.note(msg, t.id)
             await self.emit("error", code="task", message=msg)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    def start_routine(self, text, routine, mode=None, decider=None):
+        """Replay a saved local Routine at 0ms/$0 model cost through SafetyGate + App Cage."""
+        self.mode = mode or self.mode
+        t = self.tasks.add(text, activate=True)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        self._task_started_mono = time.monotonic()
+        self._active_input_revision = self.input_revision
+        self.job = asyncio.create_task(self.run_routine(t, routine, decider))
+        return self.describe(t)
+
+    async def run_routine(self, t, routine, decider=None):
+        from ..routines import RoutineStore
+
+        try:
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await self.fresh()
+                b = self.brain(decider=decider, model=NoModel())
+                await self.publish_tasks()
+                await b.raw(routine.steps)
+            failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+            self.tasks.note(f"routine ({routine.name}): " + "; ".join(b.confirmed), t.id)
+            if failed or len(b.timings) < len(routine.steps):
+                self.stopped.add(t.id)
+                why = failed[0].extra.get("error") if failed and failed[0].extra.get("error") else "blocked or stopped"
+                await self.emit("error", code="routine", message=f"快捷剧本「{routine.name}」未完整执行：{why}"[:300])
+            else:
+                RoutineStore.in_data_dir(self.cfg.data_dir).record_run(routine.name)
+                await self.publish_routines()
+                if self.host_exec:
+                    await self.emit("say", text=f"⚡ 已本地回放快捷剧本「{routine.name}」（0 费用，共 {len(routine.steps)} 步）")
+        except Exception as exc:
+            self.stopped.add(t.id)
+            await self.emit("error", code="routine", message=f"快捷剧本执行异常：{type(exc).__name__}"[:200])
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -927,6 +1118,15 @@ class Session:
             return "gemini:gemini-3.1-flash-lite"
         return self.cfg.grounder or None
 
+    async def _host_ax_elements_for_live(self):
+        frame = self.ring.newest()
+        if frame is None:
+            return None
+        from ..act.ax import foreground_elements
+
+        els, _ = foreground_elements(frame.width, frame.height, frame.display, max_elements=80, time_budget_s=0.14)
+        return els or None
+
     async def live_start(self, provider=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
         from ..redact import redact
@@ -959,10 +1159,12 @@ class Session:
                 grounder = ProviderGrounder(grounder_spec, grounder_cfg)
             except Exception:
                 grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else None
+        ax = self.ax_query if "ax.query" in self.capabilities else (
+            self._host_ax_elements_for_live if self.host_exec and sys.platform == "win32" else None
+        )
         decider = get_decider(cfg.decider, cfg)
         resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
-        agent = LiveAgent(self, backend, resolver, decider)
+        agent = LiveAgent(self, backend, resolver, decider, smart_vad=self.smart_vad)
         try:
             await agent.start()
         except Exception as exc:

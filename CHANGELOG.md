@@ -2,6 +2,12 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.15] — 2026-12-16 (Skydive Parity Milestone: UIA Tree, Auto Privacy Mask, Smart VAD, Dock Modes & Local Routines)
+- **Direction 1 — Windows UIA Element Tree + Cursor "Point & Speak" (`act/ax.py`, `server/session.py`, `server/dispatch.py`)**: Scans the foreground Windows window into numbered `#1 #2` controls for both the planner and Live `Resolver` (automatically excluding password field values), injects live cursor position & under-cursor control hints ("指哪说哪"), and expands Live change-box cropping (`crop_below=0.35`).
+- **Direction 2 — Local Privacy Auto-Mask + Red-Box Confirm Preview (`privacy.py`, `capture/capturer.py`, `server/dispatch.py`)**: Automatically blacks out Windows password inputs (`IsPassword == True`) and user-listed privacy app windows locally BEFORE JPEG encoding; highlights the exact target button/coordinates with a pulsing red overlay box whenever `SafetyGate` pauses for high-risk confirmation.
+- **Direction 3 — Smart Noise-Adaptive VAD + 1-Click Floating Dock Mode Switcher (`live/agent.py`, `SkydiveDock.tsx`)**: Learns steady ambient/fan noise floor and skips uploading silent PCM frames during Live listening (saving cloud audio quota while preserving trailing syllables via 650ms hangover); added a compact 1-click **`代操作` ⇄ `只指路` ⇄ `后台`** pill right on the floating dock.
+- **Direction 4 — Windows Background UIA Execution + Local Routine 0ms Replay (`routines.py`, `server/session.py`, `SkydiveSettings.tsx`)**: In `background` mode, executes `el_press` / `el_type` via Windows UIA patterns without hijacking the real mouse; save any successful multi-step task as a local Routine (`routines.json`) for 0ms / \$0 replay routed through `SafetyGate` and `App Cage`.
+
 ## [v0.3.14] — 2026-12-16 (Upstream Security Hardening Sync: freefall@2c67a77)
 - **Windows Gate Hardening (`safety/gate.py`)**: Ported upstream `2c67a77` deny rules blocking PowerShell encoded command variants (`-e`, `-ec`, `-en`, Unicode dashes, valued switches), `Start-Process` / `saps` / `start` wrappers, and Microsoft Defender tampering (`Set-MpPreference -Disable...` / `-drtm` / `Add-MpPreference -Exclusion...`).
 - **System Session Chords & Held-Modifier Guard**: Permanently deny Lock/Log-out/Force-Quit/Ctrl+Alt+Del chords (`Win+L`, `Ctrl+Alt+Del`, `Ctrl+Cmd+Q`, `Cmd+Shift+Q`, `Cmd+Opt+Esc`) in all acting modes, and block `type` commands whenever `Ctrl` or `Cmd` is held down (both in `SafetyGate` and `Executor`).

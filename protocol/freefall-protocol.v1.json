@@ -36,10 +36,10 @@
         "type": {"enum": [
           "session.create", "session.preferences", "session.reset_memory", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements",
+          "live.start", "live.stop", "ax.result", "ax.elements", "routine.list", "routine.save", "routine.delete",
           "session.created", "session.preferences.updated", "session.memory.reset", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query", "routines.updated"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -62,6 +62,9 @@
         {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
+        {"if": {"properties": {"type": {"const": "routine.list"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "routine.save"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineSave"}}}},
+        {"if": {"properties": {"type": {"const": "routine.delete"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineDelete"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "session.preferences.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionPreferencesUpdated"}}}},
         {"if": {"properties": {"type": {"const": "session.memory.reset"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionMemoryReset"}}}},
@@ -77,7 +80,8 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
-        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
+        {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
+        {"if": {"properties": {"type": {"const": "routines.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/RoutinesUpdated"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -85,7 +89,7 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop", "session.reset_memory"], "x-direction": "client-to-brain",
+      "x-events": ["input.audio.end", "live.stop", "session.reset_memory", "routine.list"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -114,7 +118,10 @@
         "mouse_speed": {"enum": ["deliberate", "balanced", "fast"]},
         "model_speed": {"enum": ["default", "fastest"]},
         "keep_focus": {"enum": ["automatic", "always", "never"]},
-        "allowed_app": {"type": ["string", "null"], "maxLength": 120}
+        "allowed_app": {"type": ["string", "null"], "maxLength": 120},
+        "privacy_mask_passwords": {"type": "boolean"},
+        "privacy_masked_apps": {"type": ["string", "null"], "maxLength": 400},
+        "smart_vad": {"type": "boolean"}
       },
       "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },
@@ -129,7 +136,10 @@
         "model_speed": {"enum": ["default", "fastest"]},
         "keep_focus": {"enum": ["automatic", "always", "never"]},
         "confirmations": {"type": "boolean"},
-        "allowed_app": {"type": ["string", "null"], "maxLength": 120}
+        "allowed_app": {"type": ["string", "null"], "maxLength": 120},
+        "privacy_mask_passwords": {"type": "boolean"},
+        "privacy_masked_apps": {"type": ["string", "null"], "maxLength": 400},
+        "smart_vad": {"type": "boolean"}
       },
       "examples": [{"custom_instructions": "Use Chinese", "mouse_speed": "deliberate", "model_speed": "fastest", "keep_focus": "automatic"}]
     },
@@ -296,9 +306,54 @@
         "model_speed": {"enum": ["default", "fastest"]},
         "keep_focus": {"enum": ["automatic", "always", "never"]},
         "confirmations": {"type": "boolean"},
-        "allowed_app": {"type": "string", "maxLength": 120}
+        "allowed_app": {"type": "string", "maxLength": 120},
+        "privacy_mask_passwords": {"type": "boolean"},
+        "privacy_masked_apps": {"type": "string", "maxLength": 400},
+        "smart_vad": {"type": "boolean"}
       },
       "examples": [{"mode": "dry-run", "custom_instructions": "", "mouse_speed": "balanced", "model_speed": "default", "keep_focus": "automatic", "confirmations": true}]
+    },
+    "RoutineSave": {
+      "x-events": ["routine.save"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "maxLength": 80},
+        "triggers": {"type": "array", "items": {"type": "string", "maxLength": 120}},
+        "steps": {"type": "array", "items": {"type": "string", "maxLength": 400}},
+        "from_last": {"type": "boolean"}
+      },
+      "examples": [{"name": "打开记事本", "triggers": ["打开记事本"], "steps": ["open \"notepad\""]}]
+    },
+    "RoutineDelete": {
+      "x-events": ["routine.delete"], "x-direction": "client-to-brain",
+      "type": "object", "required": ["name"], "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 80}
+      },
+      "examples": [{"name": "打开记事本"}]
+    },
+    "RoutinesUpdated": {
+      "x-events": ["routines.updated"], "x-direction": "brain-to-client",
+      "type": "object", "required": ["routines"], "additionalProperties": false,
+      "properties": {
+        "routines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "triggers", "steps"],
+            "properties": {
+              "name": {"type": "string"},
+              "triggers": {"type": "array", "items": {"type": "string"}},
+              "steps": {"type": "array", "items": {"type": "string"}},
+              "created_at": {"type": "number"},
+              "run_count": {"type": "integer"}
+            }
+          }
+        },
+        "can_save_last": {"type": "boolean"},
+        "last_title": {"type": "string"}
+      },
+      "examples": [{"routines": [], "can_save_last": false, "last_title": ""}]
     },
     "SessionMemoryReset": {
       "x-events": ["session.memory.reset"], "x-direction": "brain-to-client",

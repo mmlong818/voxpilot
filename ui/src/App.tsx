@@ -159,6 +159,9 @@ export const App: React.FC = () => {
         mouse_speed: stored.mouseSpeed,
         keep_focus: stored.keepFocus,
         allowed_app: stored.allowedApp,
+        privacy_mask_passwords: stored.privacyMaskPasswords,
+        privacy_masked_apps: stored.privacyMaskedApps,
+        smart_vad: stored.smartVad,
       },
     };
   });
@@ -179,7 +182,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.14",
+    appVersion: "0.3.15",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -552,6 +555,9 @@ export const App: React.FC = () => {
         micStreamRef.current = null;
       }
     }
+    if (event.type === "session.created") {
+      clientRef.current?.listRoutines();
+    }
     if (event.type === "computer.commands" && prefsRef.current.mode === "dry-run") {
       clientRef.current?.ackCommands(
         event.data.cmds.map((cmd) => ({
@@ -579,13 +585,16 @@ export const App: React.FC = () => {
         url: targetUrl,
         mode: targetMode,
         token: targetToken,
-        driveConsent: targetMode === "drive",
+        driveConsent: detectPlatform() === "desktop-tauri" || targetMode === "drive",
         confirmations: p.confirmations,
         customInstructions: p.custom_instructions,
         mouseSpeed: p.mouse_speed,
         modelSpeed: p.model_speed,
         keepFocus: p.keep_focus,
         allowedApp: p.allowed_app ?? "",
+        privacyMaskPasswords: p.privacy_mask_passwords ?? true,
+        privacyMaskedApps: p.privacy_masked_apps ?? "",
+        smartVad: p.smart_vad ?? true,
       });
     },
     [handleBrainEvent, remoteToken],
@@ -631,104 +640,95 @@ export const App: React.FC = () => {
     };
   }, [runtime.supportsNativeBrain, state.connection, brainUrl, remoteToken, connect]);
 
-  const handleUpdatePreferences = useCallback(
-    (patch: Partial<SessionPreferences>) => {
-      dispatch({ type: "preferences", patch });
-      const next = { ...prefsRef.current, ...patch };
-      saveStoredPrefs({
-        customInstructions: next.custom_instructions,
-        modelSpeed: next.model_speed,
-        mouseSpeed: next.mouse_speed,
-        keepFocus: next.keep_focus,
-        dockPosition,
-        replyStyle,
-        replySize,
-        captureShield,
-        allowedApp: next.allowed_app ?? "",
-      });
-      if (state.connection === "connected") {
-        clientRef.current?.updatePreferences(patch);
-      }
-    },
-    [captureShield, dockPosition, replySize, replyStyle, state.connection],
-  );
-
-  const handleDockPositionChange = useCallback(
-    (pos: DockPosition) => {
-      setDockPosition(pos);
-      const p = prefsRef.current;
+  const persistPrefs = useCallback(
+    (
+      p: SessionPreferences,
+      overrides?: Partial<{
+        dockPosition: DockPosition;
+        replyStyle: ReplyBubbleStyle;
+        replySize: ReplyBubbleSize;
+        captureShield: boolean;
+      }>,
+    ) => {
       saveStoredPrefs({
         customInstructions: p.custom_instructions,
         modelSpeed: p.model_speed,
         mouseSpeed: p.mouse_speed,
         keepFocus: p.keep_focus,
-        dockPosition: pos,
-        replyStyle,
-        replySize,
-        captureShield,
+        dockPosition: overrides?.dockPosition ?? dockPosition,
+        replyStyle: overrides?.replyStyle ?? replyStyle,
+        replySize: overrides?.replySize ?? replySize,
+        captureShield: overrides?.captureShield ?? captureShield,
         allowedApp: p.allowed_app ?? "",
+        privacyMaskPasswords: p.privacy_mask_passwords ?? true,
+        privacyMaskedApps: p.privacy_masked_apps ?? "",
+        smartVad: p.smart_vad ?? true,
       });
+    },
+    [captureShield, dockPosition, replySize, replyStyle],
+  );
+
+  const handleUpdatePreferences = useCallback(
+    (patch: Partial<SessionPreferences>) => {
+      dispatch({ type: "preferences", patch });
+      const next = { ...prefsRef.current, ...patch };
+      persistPrefs(next);
+      if (state.connection === "connected") {
+        clientRef.current?.updatePreferences(patch);
+      }
+    },
+    [persistPrefs, state.connection],
+  );
+
+  const handleCycleMode = useCallback(() => {
+    const order: SessionMode[] =
+      runtime.supportsNativeBrain || detectPlatform() === "desktop-tauri"
+        ? ["drive", "guide", "background"]
+        : ["dry-run", "guide"];
+    const idx = order.indexOf(state.mode);
+    const next = order[(idx + 1) % order.length];
+    handleUpdatePreferences({ mode: next });
+    const desc: Record<SessionMode, string> = {
+      drive: "已切至「代操作」模式：AI 可看屏并操作鼠标键盘。",
+      guide: "已切至「只指路」教学模式：AI 绝不动鼠标，只在屏幕上画圈讲解步骤。",
+      background: "已切至「后台」静默模式：优先通过 UIA 后台操作控件，不抢你的真鼠标。",
+      "dry-run": "已切至「演练」模式：只展示规划，不触发真实点击。",
+    };
+    dispatch({ type: "set_reply", text: desc[next] });
+  }, [handleUpdatePreferences, runtime.supportsNativeBrain, state.mode]);
+
+  const handleDockPositionChange = useCallback(
+    (pos: DockPosition) => {
+      setDockPosition(pos);
+      persistPrefs(prefsRef.current, { dockPosition: pos });
       void snapDockPosition(pos);
     },
-    [captureShield, replySize, replyStyle],
+    [persistPrefs],
   );
 
   const handleReplyStyleChange = useCallback(
     (nextStyle: ReplyBubbleStyle) => {
       setReplyStyle(nextStyle);
-      const p = prefsRef.current;
-      saveStoredPrefs({
-        customInstructions: p.custom_instructions,
-        modelSpeed: p.model_speed,
-        mouseSpeed: p.mouse_speed,
-        keepFocus: p.keep_focus,
-        dockPosition,
-        replyStyle: nextStyle,
-        replySize,
-        captureShield,
-        allowedApp: p.allowed_app ?? "",
-      });
+      persistPrefs(prefsRef.current, { replyStyle: nextStyle });
     },
-    [captureShield, dockPosition, replySize],
+    [persistPrefs],
   );
 
   const handleReplySizeChange = useCallback(
     (nextSize: ReplyBubbleSize) => {
       setReplySize(nextSize);
-      const p = prefsRef.current;
-      saveStoredPrefs({
-        customInstructions: p.custom_instructions,
-        modelSpeed: p.model_speed,
-        mouseSpeed: p.mouse_speed,
-        keepFocus: p.keep_focus,
-        dockPosition,
-        replyStyle,
-        replySize: nextSize,
-        captureShield,
-        allowedApp: p.allowed_app ?? "",
-      });
+      persistPrefs(prefsRef.current, { replySize: nextSize });
     },
-    [captureShield, dockPosition, replyStyle],
+    [persistPrefs],
   );
 
   const handleCaptureShieldChange = useCallback(
     (enabled: boolean) => {
       setCaptureShieldState(enabled);
-      const p = prefsRef.current;
-      saveStoredPrefs({
-        customInstructions: p.custom_instructions,
-        modelSpeed: p.model_speed,
-        mouseSpeed: p.mouse_speed,
-        keepFocus: p.keep_focus,
-        dockPosition,
-        replyStyle,
-        replySize,
-        captureShield: enabled,
-        allowedApp: p.allowed_app ?? "",
-      });
+      persistPrefs(prefsRef.current, { captureShield: enabled });
       void setCaptureShield(enabled);
     },
-    [dockPosition, replySize, replyStyle],
+    [persistPrefs],
   );
 
   const handleLaunchCleanBrowser = useCallback(
@@ -1002,6 +1002,7 @@ export const App: React.FC = () => {
             <SkydiveDock
               connection={state.connection}
               label={state.label}
+              mode={state.mode}
               inputText={inputText}
               recording={recording}
               liveOn={state.liveOn}
@@ -1020,6 +1021,7 @@ export const App: React.FC = () => {
                 void sendCommand(text);
               }}
               onToggleVoice={handleToggleVoice}
+              onCycleMode={handleCycleMode}
               onStop={handleEmergencyStop}
               onCycleSnap={handleCycleSnap}
               onToggleSettings={() => setSettingsOpen((v) => !v)}
@@ -1053,6 +1055,9 @@ export const App: React.FC = () => {
                 updateError={updateError}
                 timeline={state.timeline}
                 tasks={state.tasks}
+                routines={state.routines}
+                canSaveLastRoutine={state.canSaveLastRoutine}
+                lastRoutineTitle={state.lastRoutineTitle}
                 onClose={() => setSettingsOpen(false)}
                 onUpdatePreferences={handleUpdatePreferences}
                 onDockPositionChange={handleDockPositionChange}
@@ -1061,6 +1066,12 @@ export const App: React.FC = () => {
                 onCaptureShieldChange={handleCaptureShieldChange}
                 onLaunchCleanBrowser={handleLaunchCleanBrowser}
                 onResetCleanBrowser={handleResetCleanBrowser}
+                onSaveLastRoutine={(name) => {
+                  clientRef.current?.saveLastAsRoutine(name);
+                }}
+                onDeleteRoutine={(name) => {
+                  clientRef.current?.deleteRoutine(name);
+                }}
                 onClearTimeline={() => dispatch({ type: "clear_timeline" })}
                 onResetMemory={handleResetMemory}
                 onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}

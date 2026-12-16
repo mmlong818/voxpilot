@@ -76,16 +76,36 @@ class WireGate(SafetyGate):
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
+        preview_rect = None
+        if cmd.verb in ELEMENT_REF_VERBS and isinstance(cmd.args.get("element"), dict):
+            el = cmd.args["element"]
+            preview_rect = {
+                "x": int(el["x"]),
+                "y": int(el["y"]),
+                "w": max(24, int(el["w"])),
+                "h": max(24, int(el["h"])),
+            }
+        elif cmd.verb in COORD_VERBS:
+            x = cmd.args.get("x", cmd.args.get("x1"))
+            y = cmd.args.get("y", cmd.args.get("y1"))
+            if x is not None and y is not None:
+                preview_rect = {"x": max(0, int(x) - 26), "y": max(0, int(y) - 26), "w": 52, "h": 52}
+        if preview_rect is not None:
+            await s.emit("ink.draw", shape="rect", params=preview_rect, color="#dc2626", ttl_ms=15000)
         await s.label("Waiting for you")
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=describe_command(cmd) + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=describe_command(cmd) + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+                countdown_s=60,
+            )
+        finally:
+            if preview_rect is not None:
+                await s.emit("ink.draw", shape="clear", params={})
         await s.label("Working")
         return approved is True
 
@@ -245,6 +265,46 @@ class WireSink(Executor):
 
             # Local bundled desktop mode: notify UI (cursor overlay / timeline) and execute directly on OS.
             await s.emit("computer.commands", cmds=[item])
+            if cmd.verb in ELEMENT_REF_VERBS:
+                el = cmd.args.get("element") or {}
+                cx = int(el.get("x", 0)) + int(el.get("w", 0)) // 2
+                cy = int(el.get("y", 0)) + int(el.get("h", 0)) // 2
+                if not self.live:
+                    return ExecResult(cmd, posted_t=s.clock.now())
+                from ..act import ax as _ax
+                from ..act.mapping import Mapping
+
+                mapping = Mapping.for_frame(frame) if frame is not None else None
+                gx, gy = mapping.to_global(cx, cy) if mapping is not None else (float(cx), float(cy))
+                chain = _ax.element_chain(gx, gy, depth=1)
+                uia_ok = False
+                if chain:
+                    top_el = chain[0]
+                    if cmd.verb == "el_press":
+                        uia_ok = _ax.press(top_el)
+                    elif cmd.verb == "el_type":
+                        uia_ok = _ax.set_value(top_el, str(cmd.args.get("text", "")))
+                    elif cmd.verb == "el_focus":
+                        uia_ok = _ax.press(top_el)
+                if uia_ok:
+                    if cmd.verb in MUTATING:
+                        s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
+                    return ExecResult(cmd, posted_t=s.clock.now(), injected=True)
+                if s.mode == "background":
+                    return ExecResult(
+                        cmd,
+                        error="background_uia_unsupported: 该控件不支持无感后台操作，可切回「代操作」模式执行。",
+                    )
+                # Drive mode fallback: smoothly click (and type) at element centre.
+                fallback_click = parse_line(f"click {cx} {cy}")
+                res = await super().execute(fallback_click, frame)
+                if res.error is None and cmd.verb == "el_type":
+                    from ..commands import quote as _q
+
+                    res = await super().execute(parse_line(f"type {_q(str(cmd.args.get('text', '')))}"), frame)
+                if res.error is None and cmd.verb in MUTATING:
+                    s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
+                return res
             if self.live:
                 speed = getattr(s, "mouse_speed", "balanced")
                 if speed == "deliberate":

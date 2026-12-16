@@ -19,6 +19,7 @@ import type {
   KeepFocusMode,
   ModelSpeed,
   MouseSpeed,
+  RoutineItem,
   SessionMode,
   SessionPreferences,
   TaskUpdatedData,
@@ -49,6 +50,9 @@ interface SkydiveSettingsProps {
   updateError: string | null;
   timeline: TimelineEntry[];
   tasks: TaskUpdatedData[];
+  routines: RoutineItem[];
+  canSaveLastRoutine: boolean;
+  lastRoutineTitle: string;
   onClose: () => void;
   onUpdatePreferences: (patch: Partial<SessionPreferences>) => void;
   onDockPositionChange: (pos: DockPosition) => void;
@@ -57,6 +61,8 @@ interface SkydiveSettingsProps {
   onCaptureShieldChange: (enabled: boolean) => void;
   onLaunchCleanBrowser: (url?: string, lockCage?: boolean) => Promise<void>;
   onResetCleanBrowser: () => Promise<void>;
+  onSaveLastRoutine: (name?: string) => void;
+  onDeleteRoutine: (name: string) => void;
   onClearTimeline: () => void;
   onResetMemory: () => void;
   onToggleTheme: () => void;
@@ -85,8 +91,8 @@ interface SkydiveSettingsProps {
 const MODES: ReadonlyArray<{ id: SessionMode; label: string }> = [
   { id: "dry-run", label: "演练" },
   { id: "background", label: "后台" },
-  { id: "drive", label: "驱动" },
-  { id: "guide", label: "引导" },
+  { id: "drive", label: "代操作" },
+  { id: "guide", label: "只指路" },
 ];
 
 const KIND_LABELS: Record<TimelineEntry["kind"], string> = {
@@ -131,6 +137,9 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   updateError,
   timeline,
   tasks,
+  routines,
+  canSaveLastRoutine,
+  lastRoutineTitle,
   onClose,
   onUpdatePreferences,
   onDockPositionChange,
@@ -139,6 +148,8 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   onCaptureShieldChange,
   onLaunchCleanBrowser,
   onResetCleanBrowser,
+  onSaveLastRoutine,
+  onDeleteRoutine,
   onClearTimeline,
   onResetMemory,
   onToggleTheme,
@@ -170,6 +181,9 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   const [cleanBrowserUrl, setCleanBrowserUrl] = useState("");
   const [sandboxMsg, setSandboxMsg] = useState("");
   const [launchingBrowser, setLaunchingBrowser] = useState(false);
+  const [maskedAppsInput, setMaskedAppsInput] = useState(preferences.privacy_masked_apps ?? "");
+  const [routineNameInput, setRoutineNameInput] = useState("");
+  const [routineMsg, setRoutineMsg] = useState("");
   const [pairNotice, setPairNotice] = useState("");
   const [providerInput, setProviderInput] = useState("");
   const [nativeMode, setNativeMode] = useState<"dry-run" | "background">("background");
@@ -525,6 +539,130 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
               </button>
             </div>
             {sandboxMsg && <div className="sd-hint">{sandboxMsg}</div>}
+          </div>
+
+          <div className="sd-row-col sd-row-divider">
+            <div className="sd-row">
+              <div className="sd-row-label">
+                <strong>截屏自动隐私打码（密码框涂黑）</strong>
+                <span>上传截屏给模型前，在本地自动涂黑密码输入框与隐私窗口</span>
+              </div>
+              <button
+                type="button"
+                className={`sd-switch ${preferences.privacy_mask_passwords !== false ? "is-on" : ""}`}
+                role="switch"
+                aria-checked={preferences.privacy_mask_passwords !== false}
+                onClick={() =>
+                  onUpdatePreferences({ privacy_mask_passwords: preferences.privacy_mask_passwords === false })
+                }
+              />
+            </div>
+            <form
+              className="sd-inline-group"
+              onSubmit={(e) => {
+                e.preventDefault();
+                onUpdatePreferences({ privacy_masked_apps: maskedAppsInput.trim() });
+                setSandboxMsg(
+                  maskedAppsInput.trim()
+                    ? `已开启隐私窗口涂黑：${maskedAppsInput.trim()}`
+                    : "已清空额外隐私打码软件列表",
+                );
+              }}
+            >
+              <input
+                className="sd-field"
+                type="text"
+                value={maskedAppsInput}
+                onChange={(e) => setMaskedAppsInput(e.target.value)}
+                placeholder="额外涂黑软件（逗号分隔，如 1Password, KeePass, 微信）"
+              />
+              <button type="submit" className="sd-btn-ghost">
+                保存
+              </button>
+            </form>
+
+            <div className="sd-row" style={{ marginTop: 6 }}>
+              <div className="sd-row-label">
+                <strong>省钱静音监听（Smart VAD）</strong>
+                <span>实时语音时自动过滤静音和风扇噪音，不说话不上传音频省额度</span>
+              </div>
+              <button
+                type="button"
+                className={`sd-switch ${preferences.smart_vad !== false ? "is-on" : ""}`}
+                role="switch"
+                aria-checked={preferences.smart_vad !== false}
+                onClick={() => onUpdatePreferences({ smart_vad: preferences.smart_vad === false })}
+              />
+            </div>
+          </div>
+
+          <div className="sd-row-col sd-row-divider">
+            <div className="sd-row-head">
+              <strong>常用快捷剧本（Routine · 0 费用本地回放）</strong>
+              <span className="sd-muted">{routines.length} 个已保存</span>
+            </div>
+            <div className="sd-hint">
+              把跑通的常用步骤存成快捷剧本，下次说相同口令直接本地 0ms 回放（依然经过安全闸门和软沙箱保护）。
+            </div>
+            <form
+              className="sd-inline-group"
+              onSubmit={(e) => {
+                e.preventDefault();
+                onSaveLastRoutine(routineNameInput.trim() || undefined);
+                setRoutineNameInput("");
+                setRoutineMsg("已将最近一次成功任务保存为本地快捷剧本！");
+              }}
+            >
+              <input
+                className="sd-field"
+                type="text"
+                value={routineNameInput}
+                onChange={(e) => setRoutineNameInput(e.target.value)}
+                placeholder={
+                  canSaveLastRoutine
+                    ? `剧本名称（默认：${lastRoutineTitle || "最近任务"}）`
+                    : "先让 AI 成功完成一次任务，即可一键存为剧本"
+                }
+                disabled={!canSaveLastRoutine}
+              />
+              <button type="submit" className="sd-btn-primary" disabled={!canSaveLastRoutine}>
+                存上次任务
+              </button>
+            </form>
+            {routineMsg && <div className="sd-hint">{routineMsg}</div>}
+            {routines.length > 0 && (
+              <div className="sd-note-list">
+                {routines.map((rt) => (
+                  <div key={rt.name} className="sd-note-item">
+                    <div>
+                      <strong>⚡ {rt.name}</strong>
+                      <div className="sd-muted">
+                        共 {rt.steps.length} 步 · 已本地回放 {rt.run_count ?? 0} 次
+                      </div>
+                    </div>
+                    <div className="sd-inline-group">
+                      <button
+                        type="button"
+                        className="sd-btn-ghost"
+                        onClick={() => {
+                          onSendInstant(rt.triggers[0] || rt.name);
+                          onClose();
+                        }}
+                      >
+                        立即运行
+                      </button>
+                      <button
+                        type="button"
+                        className="sd-btn-danger-link"
+                        onClick={() => onDeleteRoutine(rt.name)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="sd-row-col sd-row-divider">

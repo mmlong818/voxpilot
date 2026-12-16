@@ -140,3 +140,118 @@ def check(jpeg: bytes, box: tuple[int, int, int, int], limit: float = MAX_LIT_OU
     frac = lit_outside(jpeg, box)
     if frac > limit:
         raise RuntimeError(f"frame shows content outside the target app ({frac:.1%} lit); refusing to continue")
+
+
+def mask_image_rects(
+    img: Image.Image,
+    rects: list[tuple[int, int, int, int]],
+    *,
+    pad: int = 4,
+) -> Image.Image:
+    """Paint sensitive rects `(x, y, w, h)` solid black before JPEG encoding so secrets never leave the PC."""
+    if not rects:
+        return img
+    out = img.copy()
+    draw = ImageDraw.Draw(out)
+    for x, y, w, h in rects:
+        if w <= 0 or h <= 0:
+            continue
+        x0 = max(0, int(x) - pad)
+        y0 = max(0, int(y) - pad)
+        x1 = min(out.width - 1, int(x + w) + pad)
+        y1 = min(out.height - 1, int(y + h) + pad)
+        if x1 > x0 and y1 > y0:
+            draw.rectangle((x0, y0, x1, y1), fill=(0, 0, 0), outline=(48, 48, 48), width=1)
+    return out
+
+
+def parse_masked_apps(raw: str | list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
+    """Parse comma/Chinese-comma separated privacy-masked app names."""
+    if not raw:
+        return ()
+    if isinstance(raw, str):
+        parts = raw.replace("，", ",").replace(";", ",").replace("；", ",").split(",")
+    else:
+        parts = list(raw)
+    return tuple(p.strip() for p in parts if isinstance(p, str) and p.strip())
+
+
+def collect_windows_sensitive_rects(
+    display,
+    frame_w: int,
+    frame_h: int,
+    *,
+    mask_passwords: bool = True,
+    masked_apps: tuple[str, ...] = (),
+) -> list[tuple[int, int, int, int]]:
+    """Collect frame-pixel rectangles to black out on Windows (password inputs + privacy-blocked app windows)."""
+    import sys
+
+    if sys.platform != "win32" or (not mask_passwords and not masked_apps):
+        return []
+    rects: list[tuple[int, int, int, int]] = []
+    if mask_passwords:
+        try:
+            from .act.ax import password_rects
+
+            rects.extend(password_rects(frame_w, frame_h, display, time_budget_s=0.06))
+        except Exception:
+            pass
+    if masked_apps:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            from .safety.sandbox import app_matches_cage
+
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            ox = float(getattr(display, "x", getattr(display, "left", 0.0)) or 0.0) if display is not None else 0.0
+            oy = float(getattr(display, "y", getattr(display, "top", 0.0)) or 0.0) if display is not None else 0.0
+            dw = float(getattr(display, "width_pt", 0.0) or getattr(display, "width", 0.0) or frame_w) if display is not None else float(frame_w)
+            dh = float(getattr(display, "height_pt", 0.0) or getattr(display, "height", 0.0) or frame_h) if display is not None else float(frame_h)
+
+            WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def _enum_cb(hwnd, _lparam):
+                if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                    return True
+                title_buf = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(hwnd, title_buf, 256)
+                title = title_buf.value.strip()
+                proc_name = ""
+                pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value:
+                    hproc = kernel32.OpenProcess(0x1000, False, pid.value)
+                    if hproc:
+                        try:
+                            exe_buf = ctypes.create_unicode_buffer(512)
+                            size = wintypes.DWORD(512)
+                            if kernel32.QueryFullProcessImageNameW(hproc, 0, exe_buf, ctypes.byref(size)):
+                                proc_name = exe_buf.value.rsplit("\\", 1)[-1]
+                        finally:
+                            kernel32.CloseHandle(hproc)
+                matched = any(
+                    (proc_name and app_matches_cage(blocked, proc_name))
+                    or (title and app_matches_cage(blocked, title))
+                    for blocked in masked_apps
+                )
+                if matched:
+                    rc = wintypes.RECT()
+                    if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                        w = rc.right - rc.left
+                        h = rc.bottom - rc.top
+                        if w > 20 and h > 20:
+                            fx = int(round((rc.left - ox) * frame_w / dw))
+                            fy = int(round((rc.top - oy) * frame_h / dh))
+                            fw = int(round(w * frame_w / dw))
+                            fh = int(round(h * frame_h / dh))
+                            if fw > 0 and fh > 0:
+                                rects.append((fx, fy, fw, fh))
+                return True
+
+            user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+        except Exception:
+            pass
+    return rects

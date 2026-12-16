@@ -21,6 +21,9 @@ export interface SessionPreferences {
   keep_focus: KeepFocusMode;
   confirmations: boolean;
   allowed_app?: string;
+  privacy_mask_passwords?: boolean;
+  privacy_masked_apps?: string;
+  smart_vad?: boolean;
 }
 
 export type CaptureScope = "screen" | "app";
@@ -55,6 +58,9 @@ export interface SessionCreateData {
   model_speed?: ModelSpeed;
   keep_focus?: KeepFocusMode;
   allowed_app?: string;
+  privacy_mask_passwords?: boolean;
+  privacy_masked_apps?: string;
+  smart_vad?: boolean;
 }
 
 export interface InputTextAppendData {
@@ -212,6 +218,20 @@ export interface LiveActivityData {
   interrupted?: boolean;
 }
 
+export interface RoutineItem {
+  name: string;
+  triggers: string[];
+  steps: string[];
+  created_at?: number;
+  run_count?: number;
+}
+
+export interface RoutinesUpdatedData {
+  routines: RoutineItem[];
+  can_save_last?: boolean;
+  last_title?: string;
+}
+
 export type ClientEvent =
   | { type: "session.create"; data: SessionCreateData }
   | { type: "session.preferences"; data: Partial<SessionPreferences> }
@@ -227,7 +247,10 @@ export type ClientEvent =
   | { type: "client.state"; data: ClientStateData }
   | { type: "media.frame.meta"; data: FrameMetaData }
   | { type: "live.start"; data: LiveStartData }
-  | { type: "live.stop"; data: Record<string, never> };
+  | { type: "live.stop"; data: Record<string, never> }
+  | { type: "routine.list"; data: Record<string, never> }
+  | { type: "routine.save"; data: { name?: string; triggers?: string[]; steps?: string[]; from_last?: boolean } }
+  | { type: "routine.delete"; data: { name: string } };
 
 export interface BrainEnvelope<TType extends string = string, TData = Record<string, unknown>> {
   type: TType;
@@ -255,6 +278,7 @@ export type BrainEvent =
   | BrainEnvelope<"live.state", LiveStateData>
   | BrainEnvelope<"live.transcript", LiveTranscriptData>
   | BrainEnvelope<"live.activity", LiveActivityData>
-  | BrainEnvelope<"ax.query", { query_id: string; app?: string | null }>;
+  | BrainEnvelope<"ax.query", { query_id: string; app?: string | null }>
+  | BrainEnvelope<"routines.updated", RoutinesUpdatedData>;
 
 export const DEFAULT_BRAIN_URL = "ws://127.0.0.1:8765/v1/session";

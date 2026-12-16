@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
 import type { ReplyBubbleSize, ReplyBubbleStyle } from "../bridge/platform";
 import type { ConnectionStatus } from "../protocol/client";
-import type { ConfirmRequestData, DockPosition } from "../protocol/types";
+import type { ConfirmRequestData, DockPosition, SessionMode } from "../protocol/types";
 
 interface SkydiveDockProps {
   connection: ConnectionStatus;
   label: string;
+  mode: SessionMode;
   inputText: string;
   recording: boolean;
   liveOn?: boolean;
@@ -20,6 +21,7 @@ interface SkydiveDockProps {
   onInputChange: (value: string) => void;
   onSubmitText: () => void;
   onToggleVoice: () => void;
+  onCycleMode: () => void;
   onStop: () => void;
   onCycleSnap: () => void;
   onToggleSettings: () => void;
@@ -27,6 +29,35 @@ interface SkydiveDockProps {
   onClearAllowedApp?: () => void;
   onConfirmDecision: (confirmId: string, approved: boolean) => void;
 }
+
+const MODE_BADGE: Record<SessionMode, { label: string; title: string; style?: React.CSSProperties }> = {
+  drive: {
+    label: "代操作",
+    title: "当前：代操作模式（点击切换：代操作 → 只指路 → 后台）",
+  },
+  guide: {
+    label: "只指路",
+    title: "当前：只指路教学模式（绝不动鼠标，只在屏幕画圈讲解；点击切换）",
+    style: {
+      border: "1px solid rgba(14, 165, 233, 0.45)",
+      background: "rgba(224, 242, 254, 0.9)",
+      color: "#0369a1",
+    },
+  },
+  background: {
+    label: "后台",
+    title: "当前：后台静默模式（优先 UIA 无感操作不抢鼠标；点击切换）",
+    style: {
+      border: "1px solid rgba(139, 92, 246, 0.45)",
+      background: "rgba(237, 233, 254, 0.9)",
+      color: "#5b21b6",
+    },
+  },
+  "dry-run": {
+    label: "演练",
+    title: "当前：安全演练模式（只展示不点击；点击切换）",
+  },
+};
 
 const SNAP_TITLES: Record<DockPosition, string> = {
   left: "当前停靠：左上（点击切换停靠位置）",
@@ -37,6 +68,7 @@ const SNAP_TITLES: Record<DockPosition, string> = {
 export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   connection,
   label,
+  mode,
   inputText,
   recording,
   liveOn = false,
@@ -51,6 +83,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   onInputChange,
   onSubmitText,
   onToggleVoice,
+  onCycleMode,
   onStop,
   onCycleSnap,
   onToggleSettings,
@@ -140,6 +173,22 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
             aria-label="向 VoxPilot 输入指令"
           />
         </form>
+
+        <button
+          type="button"
+          className="sd-key-pill"
+          style={{
+            flexShrink: 0,
+            cursor: "pointer",
+            fontSize: 11,
+            padding: "3px 8px",
+            ...(MODE_BADGE[mode]?.style ?? {}),
+          }}
+          title={MODE_BADGE[mode]?.title ?? "点击切换运行模式"}
+          onClick={onCycleMode}
+        >
+          {MODE_BADGE[mode]?.label ?? mode}
+        </button>
 
         {allowedApp.trim() && (
           <button

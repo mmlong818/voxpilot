@@ -106,6 +106,7 @@ class LiveMetrics:
     frames_skipped: int = 0
     crops_sent: int = 0
     audio_s: float = 0.0
+    audio_skipped_s: float = 0.0
     tool_calls: list[dict] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     decisions: int = 0
@@ -115,16 +116,61 @@ class LiveMetrics:
     speech_events: list[tuple[float, bool]] = field(default_factory=list)
 
 
-def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
-    """Cheap energy check on PCM16LE (RMS over full scale)."""
+def pcm_rms(pcm: bytes) -> float:
+    """Normalized RMS energy (0..1) of a 16-bit little-endian PCM chunk."""
     import array
     import math
 
     a = array.array("h")
     a.frombytes(pcm[: len(pcm) // 2 * 2][:4800])  # first 100 ms is plenty
     if not a:
-        return False
-    return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768 > threshold
+        return 0.0
+    return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768
+
+
+def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
+    """Cheap energy check on PCM16LE (RMS over full scale)."""
+    return pcm_rms(pcm) > threshold
+
+
+class AdaptiveVAD:
+    """Noise-adaptive Voice Activity Detector (ignores steady laptop fan hum & silence).
+
+    Learns ambient background noise via an exponential moving average while quiet
+    and keeps a short hangover window after speech ends so trailing syllables are
+    never clipped. Lets VoxPilot avoid streaming idle silence to cloud APIs.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_threshold: float = 0.012,
+        snr_ratio: float = 2.6,
+        hangover_s: float = 0.65,
+        alpha: float = 0.08,
+    ) -> None:
+        self.base_threshold = base_threshold
+        self.snr_ratio = snr_ratio
+        self.hangover_s = hangover_s
+        self.alpha = alpha
+        self.noise_floor = 0.003
+        self._last_speech_t = -1e9
+
+    @property
+    def threshold(self) -> float:
+        return max(self.base_threshold, self.noise_floor * self.snr_ratio)
+
+    def process(self, pcm: bytes, now: float) -> tuple[bool, bool]:
+        """Return `(should_send, is_active_speech)` for one PCM chunk."""
+        rms = pcm_rms(pcm)
+        active = rms > self.threshold
+        if active:
+            self._last_speech_t = now
+            return True, True
+        # Adapt background noise floor slowly while non-speech (handles fan hum).
+        self.noise_floor = (1.0 - self.alpha) * self.noise_floor + self.alpha * min(rms, 0.08)
+        in_hangover = (now - self._last_speech_t) <= self.hangover_s
+        return in_hangover, False
 
 
 def diff_box(prev: Image.Image | None, cur: Image.Image, threshold: int = 24) -> tuple[float, tuple[int, int, int, int] | None]:
@@ -153,10 +199,11 @@ class LiveAgent:
         resolver: Resolver,
         decider,
         *,
-        crop_below: float = 0.3,
+        crop_below: float = 0.35,
         keepalive_s: float = 60.0,
         idle_gap_s: float = 3.0,
         busy_hold_s: float = 4.0,
+        smart_vad: bool = True,
     ):
         self.s = session
         self.backend = backend
@@ -169,6 +216,8 @@ class LiveAgent:
         # and an immediate `force_next_frame()` push right after an action lands.
         self.idle_gap_s = idle_gap_s
         self.busy_hold_s = busy_hold_s
+        self.smart_vad = bool(smart_vad)
+        self.vad = AdaptiveVAD()
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
@@ -245,9 +294,19 @@ class LiveAgent:
             pcm = await self.audio_q.get()
             if pcm is None:
                 return
-            self.metrics.audio_s += len(pcm) / 2 / 24000
-            if voiced(pcm):
-                self.last_voice_t = self.s.clock.now()
+            chunk_s = len(pcm) / 2 / 24000
+            now = self.s.clock.now()
+            if self.smart_vad:
+                should_send, active = self.vad.process(pcm, now)
+                if active:
+                    self.last_voice_t = now
+                if not should_send:
+                    self.metrics.audio_skipped_s += chunk_s
+                    continue
+            else:
+                if voiced(pcm):
+                    self.last_voice_t = now
+            self.metrics.audio_s += chunk_s
             await self.backend.send_audio(pcm, 24000)
 
     def frame_gap(self) -> float:

@@ -54,6 +54,9 @@ export interface ConnectOptions {
   modelSpeed?: ModelSpeed;
   keepFocus?: KeepFocusMode;
   allowedApp?: string;
+  privacyMaskPasswords?: boolean;
+  privacyMaskedApps?: string;
+  smartVad?: boolean;
   displays?: DisplayInfo[];
   clientName?: string;
 }
@@ -136,6 +139,9 @@ export class VoxPilotClient {
           model_speed: opts.modelSpeed ?? "default",
           keep_focus: opts.keepFocus ?? "automatic",
           ...(opts.allowedApp ? { allowed_app: opts.allowedApp } : {}),
+          privacy_mask_passwords: opts.privacyMaskPasswords ?? true,
+          ...(opts.privacyMaskedApps ? { privacy_masked_apps: opts.privacyMaskedApps } : {}),
+          smart_vad: opts.smartVad ?? true,
           capabilities: ["voice.out"],
         },
       });
@@ -270,5 +276,17 @@ export class VoxPilotClient {
 
   taskAction(kind: "task.activate" | "task.dismiss" | "task.finish", taskId: number | string): boolean {
     return this.send({ type: kind, data: { task_id: taskId } });
+  }
+
+  listRoutines(): boolean {
+    return this.send({ type: "routine.list", data: {} });
+  }
+
+  saveLastAsRoutine(name?: string): boolean {
+    return this.send({ type: "routine.save", data: { from_last: true, ...(name ? { name } : {}) } });
+  }
+
+  deleteRoutine(name: string): boolean {
+    return this.send({ type: "routine.delete", data: { name } });
   }
 }

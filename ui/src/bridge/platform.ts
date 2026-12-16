@@ -40,6 +40,9 @@ export interface StoredSkydivePrefs {
   replySize: ReplyBubbleSize;
   captureShield: boolean;
   allowedApp: string;
+  privacyMaskPasswords: boolean;
+  privacyMaskedApps: string;
+  smartVad: boolean;
 }
 
 export interface NativeAgentStatus {
@@ -129,6 +132,9 @@ export const DEFAULT_SKYDIVE_PREFS: StoredSkydivePrefs = {
   replySize: "normal",
   captureShield: true,
   allowedApp: "",
+  privacyMaskPasswords: true,
+  privacyMaskedApps: "",
+  smartVad: true,
 };
 
 export function loadStoredPrefs(): StoredSkydivePrefs {
@@ -160,6 +166,11 @@ export function loadStoredPrefs(): StoredSkydivePrefs {
       replySize: parsed.replySize === "large" ? "large" : "normal",
       captureShield: typeof parsed.captureShield === "boolean" ? parsed.captureShield : true,
       allowedApp: typeof parsed.allowedApp === "string" ? parsed.allowedApp.trim().slice(0, 120) : "",
+      privacyMaskPasswords:
+        typeof parsed.privacyMaskPasswords === "boolean" ? parsed.privacyMaskPasswords : true,
+      privacyMaskedApps:
+        typeof parsed.privacyMaskedApps === "string" ? parsed.privacyMaskedApps.trim().slice(0, 400) : "",
+      smartVad: typeof parsed.smartVad === "boolean" ? parsed.smartVad : true,
     };
   } catch {
     return { ...DEFAULT_SKYDIVE_PREFS };
@@ -212,7 +223,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.14",
+    appVersion: "0.3.15",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,

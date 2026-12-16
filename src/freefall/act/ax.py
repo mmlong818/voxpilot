@@ -412,6 +412,222 @@ def _is_trusted_uia() -> bool:
         return False
 
 
+_ACTIONABLE_UIA_ROLES = frozenset({
+    "Button",
+    "CheckBox",
+    "ComboBox",
+    "Edit",
+    "Hyperlink",
+    "ListItem",
+    "MenuItem",
+    "RadioButton",
+    "Slider",
+    "Spinner",
+    "SplitButton",
+    "TabItem",
+    "TreeItem",
+    "Document",
+})
+
+
+def _display_bounds(display) -> tuple[float, float, float, float] | None:
+    if display is None:
+        return None
+    dw = float(getattr(display, "width_pt", 0.0) or getattr(display, "width", 0.0) or 0.0)
+    dh = float(getattr(display, "height_pt", 0.0) or getattr(display, "height", 0.0) or 0.0)
+    if dw <= 0 or dh <= 0:
+        return None
+    ox = float(getattr(display, "x", getattr(display, "left", 0.0)) or 0.0)
+    oy = float(getattr(display, "y", getattr(display, "top", 0.0)) or 0.0)
+    return ox, oy, dw, dh
+
+
+def _global_rect_to_frame(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    frame_w: int,
+    frame_h: int,
+    display=None,
+) -> tuple[int, int, int, int] | None:
+    """Map global desktop coordinates into frame pixel coordinates."""
+    if w <= 0 or h <= 0 or frame_w <= 0 or frame_h <= 0:
+        return None
+    bounds = _display_bounds(display)
+    if bounds is not None:
+        ox, oy, dw, dh = bounds
+        fx = int(round((x - ox) * frame_w / dw))
+        fy = int(round((y - oy) * frame_h / dh))
+        fw = int(round(w * frame_w / dw))
+        fh = int(round(h * frame_h / dh))
+    else:
+        fx, fy, fw, fh = int(round(x)), int(round(y)), int(round(w)), int(round(h))
+    if fw <= 1 or fh <= 1:
+        return None
+    cx, cy = fx + fw // 2, fy + fh // 2
+    if not (0 <= cx < frame_w and 0 <= cy < frame_h):
+        return None
+    return max(0, fx), max(0, fy), min(frame_w - max(0, fx), fw), min(frame_h - max(0, fy), fh)
+
+
+def _set_value_uia(element: AXElement, text: str, *, uia_mod=None) -> bool:
+    """Set text directly via Windows UIA ValuePattern (background-safe, no mouse hijack)."""
+    ref = element.ref
+    if ref is None:
+        return False
+    if uia_mod is None:
+        pair = getattr(_uia_tls, "client", None)
+        if pair is not None:
+            uia_mod = pair[1]
+    pat = _query_pattern(ref, UIA_VALUE_PATTERN_ID, "IUIAutomationValuePattern", uia_mod)
+    setter = getattr(pat, "SetValue", None) if pat is not None else None
+    if callable(setter):
+        try:
+            setter(str(text))
+            return True
+        except Exception:
+            return False
+    return False
+
+
+def foreground_elements(
+    frame_w: int,
+    frame_h: int,
+    display=None,
+    *,
+    max_elements: int = 80,
+    time_budget_s: float = 0.18,
+    client=None,
+    uia_mod=None,
+) -> tuple[list[dict], list[tuple[int, int, int, int]]]:
+    """Scan the Windows foreground window via UIA into numbered controls + password rects.
+
+    Returns `(elements, password_rects)` in frame pixel coordinates.
+    Fails soft (`([], [])`) on non-Windows or when UIA is unavailable.
+    """
+    if sys.platform != "win32" and client is None:
+        return [], []
+    if client is None:
+        pair = _uia_client()
+        if pair is None:
+            return [], []
+        client, uia_mod = pair
+    import time as _time
+
+    deadline = _time.monotonic() + max(0.02, time_budget_s)
+    root = None
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            hwnd = ctypes.windll.user32.GetForegroundWindow()
+            if hwnd and hasattr(client, "ElementFromHandle"):
+                root = client.ElementFromHandle(hwnd)
+        if root is None and hasattr(client, "GetFocusedElement"):
+            root = client.GetFocusedElement()
+    except Exception:
+        root = None
+    if root is None:
+        return [], []
+
+    walker = getattr(client, "ControlViewWalker", None)
+    if walker is None:
+        return [], []
+
+    elements: list[dict] = []
+    password_rects: list[tuple[int, int, int, int]] = []
+    queue = [root]
+    visited = 0
+    max_visit = 360
+
+    while queue and len(elements) < max_elements and visited < max_visit and _time.monotonic() < deadline:
+        node = queue.pop(0)
+        visited += 1
+        try:
+            is_offscreen = bool(getattr(node, "CurrentIsOffscreen", False))
+        except Exception:
+            is_offscreen = False
+        if not is_offscreen:
+            is_pwd = False
+            try:
+                is_pwd = bool(getattr(node, "CurrentIsPassword", False) or getattr(node, "IsPassword", False))
+            except Exception:
+                is_pwd = False
+            desc = _describe_uia(node, uia_mod)
+            mapped = _global_rect_to_frame(desc.x, desc.y, desc.w, desc.h, frame_w, frame_h, display)
+            if mapped is not None:
+                fx, fy, fw, fh = mapped
+                if is_pwd:
+                    password_rects.append((fx, fy, fw, fh))
+                elif desc.role in _ACTIONABLE_UIA_ROLES and (desc.title or desc.description or desc.role == "Edit"):
+                    item: dict = {
+                        "n": len(elements) + 1,
+                        "role": f"AX{desc.role}" if not desc.role.startswith("AX") else desc.role,
+                        "x": fx,
+                        "y": fy,
+                        "w": fw,
+                        "h": fh,
+                    }
+                    if desc.title:
+                        item["title"] = desc.title[:120]
+                    if desc.description:
+                        item["label"] = desc.description[:120]
+                    if desc.value:
+                        item["value"] = desc.value[:120]
+                    try:
+                        if getattr(node, "CurrentIsEnabled", True) is False:
+                            item["enabled"] = False
+                    except Exception:
+                        pass
+                    elements.append(item)
+        try:
+            child = walker.GetFirstChildElement(node)
+            siblings = 0
+            while child is not None and siblings < 64 and visited + len(queue) < max_visit:
+                queue.append(child)
+                siblings += 1
+                child = walker.GetNextSiblingElement(child)
+        except Exception:
+            pass
+    return elements, password_rects
+
+
+def password_rects(frame_w: int, frame_h: int, display=None, *, time_budget_s: float = 0.08) -> list[tuple[int, int, int, int]]:
+    """Return frame-pixel bounding boxes `(x, y, w, h)` of visible password inputs in the foreground window."""
+    if sys.platform != "win32":
+        return []
+    _, pwd = foreground_elements(frame_w, frame_h, display, max_elements=1, time_budget_s=time_budget_s)
+    return pwd
+
+
+def cursor_element_hint(display=None, frame_w: int = 0, frame_h: int = 0) -> dict | None:
+    """Return the user's current pointer position and the UI element directly under it ("指哪说哪")."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from .win32 import cursor_pos
+
+        gx, gy = cursor_pos()
+    except Exception:
+        return None
+    hint: dict = {"x": int(round(gx)), "y": int(round(gy))}
+    bounds = _display_bounds(display)
+    if bounds is not None and frame_w > 0 and frame_h > 0:
+        ox, oy, dw, dh = bounds
+        hint["frame_x"] = int(round((gx - ox) * frame_w / dw))
+        hint["frame_y"] = int(round((gy - oy) * frame_h / dh))
+    chain = element_chain(gx, gy, depth=2)
+    if chain:
+        top = chain[0]
+        hint["element"] = top.label()
+        if top.role:
+            hint["role"] = top.role
+        if top.title:
+            hint["title"] = top.title[:80]
+    return hint
+
+
 # ------------------------------------------------------------------ public API
 def element_chain(gx: float, gy: float, depth: int = 4) -> list[AXElement]:
     """The element at a global point plus up to `depth` ancestors."""
@@ -425,6 +641,13 @@ def press(element: AXElement) -> bool:
     if sys.platform == "win32":
         return _press_uia(element)
     return _press_macos(element)
+
+
+def set_value(element: AXElement, text: str) -> bool:
+    """Set text value directly via UI Automation ValuePattern (Windows background mode)."""
+    if sys.platform == "win32":
+        return _set_value_uia(element, text)
+    return False
 
 
 def is_trusted() -> bool:

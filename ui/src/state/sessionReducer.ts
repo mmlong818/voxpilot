@@ -4,6 +4,7 @@ import type {
   ClockReportData,
   ConfirmRequestData,
   InkDrawData,
+  RoutineItem,
   SafetyOutcome,
   SessionMode,
   SessionPreferences,
@@ -40,6 +41,9 @@ export interface SessionState {
   preferences: SessionPreferences;
   timeline: TimelineEntry[];
   tasks: TaskUpdatedData[];
+  routines: RoutineItem[];
+  canSaveLastRoutine: boolean;
+  lastRoutineTitle: string;
   pendingConfirm: ConfirmRequestData | null;
   inkShapes: TimedInkShape[];
   lastTarget: { x: number; y: number } | null;
@@ -85,9 +89,15 @@ export function createInitialState(
       keep_focus: "automatic",
       confirmations: true,
       allowed_app: "",
+      privacy_mask_passwords: true,
+      privacy_masked_apps: "",
+      smart_vad: true,
     },
     timeline: initialTimeline.slice(-MAX_TIMELINE),
     tasks: [],
+    routines: [],
+    canSaveLastRoutine: false,
+    lastRoutineTitle: "",
     pendingConfirm: null,
     inkShapes: [],
     lastTarget: null,
@@ -395,6 +405,14 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
                   title: ev.data.text,
                 })
               : state.timeline,
+          };
+
+        case "routines.updated":
+          return {
+            ...state,
+            routines: Array.isArray(ev.data.routines) ? ev.data.routines : [],
+            canSaveLastRoutine: ev.data.can_save_last === true,
+            lastRoutineTitle: typeof ev.data.last_title === "string" ? ev.data.last_title : "",
           };
 
         case "error":
