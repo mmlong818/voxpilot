@@ -2,6 +2,12 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.14] — 2026-12-16 (Upstream Security Hardening Sync: freefall@2c67a77)
+- **Windows Gate Hardening (`safety/gate.py`)**: Ported upstream `2c67a77` deny rules blocking PowerShell encoded command variants (`-e`, `-ec`, `-en`, Unicode dashes, valued switches), `Start-Process` / `saps` / `start` wrappers, and Microsoft Defender tampering (`Set-MpPreference -Disable...` / `-drtm` / `Add-MpPreference -Exclusion...`).
+- **System Session Chords & Held-Modifier Guard**: Permanently deny Lock/Log-out/Force-Quit/Ctrl+Alt+Del chords (`Win+L`, `Ctrl+Alt+Del`, `Ctrl+Cmd+Q`, `Cmd+Shift+Q`, `Cmd+Opt+Esc`) in all acting modes, and block `type` commands whenever `Ctrl` or `Cmd` is held down (both in `SafetyGate` and `Executor`).
+- **Live Agent Hardening (`live/agent.py`, `server/session.py`)**: Refuse oversized `act` batches (>12 lines) up front, drop queued `act` calls behind a denied action (`QUEUED_AFTER_DENY`), and cap emergency-stop wait for cancelled Live tools at 2 seconds.
+- **Documentation & Watchdog Sync**: Updated `README.md` / `README.zh-CN.md` to highlight VoxPilot's Windows-first Soft-Sandbox & security posture, and synced `.github/upstream-watch-baseline.json` to `2c67a77`.
+
 ## [v0.3.13] — 2026-12-16 (Onboarding Step 3: Live Calculator Test)
 - **3-Step Onboarding Upgrade**: Replaced Step 3's static Notepad/Scroll demo with an interactive **Calculator Live Test** (`打开计算器并计算`). Includes preset expressions (`123 × 456`, `88 + 99`, `2026 ÷ 2`) plus custom input, live AI thinking/working feedback, an inline Stop button, and AI reply confirmation right inside the wizard—verifying API Key, screen vision, Local App Mirror, and Win32 input in a single click (with a graceful key-free `打开计算器` fallback when Demo mode is chosen).
 

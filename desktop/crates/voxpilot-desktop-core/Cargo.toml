@@ -1,6 +1,6 @@
 [package]
 name = "voxpilot-desktop-core"
-version = "0.3.13"
+version = "0.3.14"
 edition = "2021"
 license = "MIT"
 description = "Cross-platform Rust core for VoxPilot desktop client (Brain lifecycle, credential vault, runtime config)"

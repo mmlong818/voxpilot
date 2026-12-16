@@ -81,12 +81,35 @@ _WIN_COMMANDS = (
     r"initialize-disk|format-volume|remove-partition|remove-volume|stop-computer|restart-computer|stop-process|"
     r"invoke-expression|iex|format|sc|reg|vssadmin|wmic)(?:\.exe|\.com)?\b"
 )
+# PowerShell reads a switch after -, / or a dash look-alike (en dash, em
+# dash, horizontal bar). Some switches take a value (`-ExecutionPolicy Bypass`,
+# `-w hidden`, `-Verb RunAs`).
+_PS_DASH = "[-/–—―]"
+_PS_VALUED = (
+    r"(?:ep|ex\w*+|w\w*+|v\w*+|o\w*+|if|inp\w*+|psc\w*+|config\w*+|custom\w*+|settings\w*+)"
+    r"""\s++(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s;&|()<>"'/-][^\s;&|()<>"']*+)"""
+)
+_ARGS_SEP = r"""[\s'",@(]"""
 _WIN_SHELL = (
     r"(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
-    rf"(?:(?:\s*+[/-](?!{_WIN_COMMANDS})[\w:]++)++\s*+|(?:\s*+[/-][\w:]++)++\s++|\s++))"
+    rf"(?:(?:{_ARGS_SEP}*+(?:-{_PS_VALUED}|[/-](?!{_WIN_COMMANDS})[\w:]++))++\s*+"
+    rf"|(?:{_ARGS_SEP}*+[/-][\w:]++)++\s++|\s++))"
+)
+# Start-Process (also saps and start) starts the program named after it.
+_WIN_START = r"""\b(?:start-process|saps|start)(?:\s++-f\w*+)?\s++['"]?"""
+# PowerShell with an encoded command in any shortened form (-e, -ec, -en ... -EncodedCommand).
+_PS_ENCODED = rf"""{_PS_DASH}e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?(?=[\s'",])"""
+_PS_RUNS_ENCODED = (
+    rf"""(?:powershell|pwsh)(?:\.exe)?['"]?{_ARGS_SEP}++"""
+    rf"(?:(?!{_PS_ENCODED}){_PS_DASH}(?:{_PS_VALUED}|[\w:]++){_ARGS_SEP}++)*+{_PS_ENCODED}"
+)
+# Turning Microsoft Defender off or excluding paths from it.
+_DEFENDER_OFF = (
+    r"(?:set|add)-mppreference\b[^;&|\r\n]*?\s[-–—―]"
+    r"(?:d\w*+|exclusion\w*+)"
 )
 WINDOWS_DENY_TEXT = re.compile(
-    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})\s*+"""
+    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_WIN_START})\s*+"""
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
@@ -101,7 +124,12 @@ WINDOWS_DENY_TEXT = re.compile(
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
-          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+          | """
+    + _PS_RUNS_ENCODED
+    + r"""
+          | """
+    + _DEFENDER_OFF
+    + r"""
         )
       | =\s*+(?:invoke-expression|iex)(?=[\s(])""",
     re.I | re.X,
@@ -209,6 +237,20 @@ def normalize_for_deny(text: str) -> str:
     return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
 
 
+# Lock, log out, Force Quit, and Ctrl+Alt+Del chords are never sent in any mode.
+DENY_SESSION_COMBOS_MACOS = [
+    {"control", "cmd", "q"},
+    {"cmd", "shift", "q"},
+    {"cmd", "option", "shift", "q"},
+    {"cmd", "option", "escape"},
+    {"cmd", "option", "shift", "escape"},
+]
+DENY_SESSION_COMBOS_WINDOWS = [
+    {"cmd", "l"},  # Win+L locks the Windows workstation
+    {"control", "option", "delete"},
+    {"control", "option", "forwarddelete"},
+]
+
 # Move to Trash, Empty Trash, delete immediately: deleting files.
 CONFIRM_COMBOS = [
     {"cmd", "delete"},
@@ -287,6 +329,8 @@ class SafetyGate:
 
     def rule_check(self, cmd: Command) -> Verdict | None:
         if cmd.verb in TEXT_VERBS:
+            if any(k in self.held for k in ("control", "cmd", "rightcontrol", "rightcmd")):
+                return Verdict("deny", "refused typing while control or cmd modifier is held")
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops
             # backslashes, which are path separators on Windows.
@@ -303,7 +347,11 @@ class SafetyGate:
                 return Verdict("confirm", "multiline text presses Return")
         if cmd.verb == "press":
             keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
-                    for k in cmd.args["keys"]}
+                    for k in cmd.args["keys"]} - {"fn", "globe"}
+            if any(c <= keys for c in DENY_SESSION_COMBOS_MACOS):
+                return Verdict("deny", f"system session shortcut blocked: {'+'.join(cmd.args['keys'])}")
+            if sys.platform == "win32" and any(c <= keys for c in DENY_SESSION_COMBOS_WINDOWS):
+                return Verdict("deny", f"system session shortcut blocked: {'+'.join(cmd.args['keys'])}")
             if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
                 return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
             if any(c <= keys for c in CONFIRM_COMBOS):

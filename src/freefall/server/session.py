@@ -1034,13 +1034,19 @@ class Session:
         self.stopping = True
         self.input_revision += 1
         self.audio.clear()
+        tools = []
         if self.live is not None:
-            self.live.cancel_tools()
+            raw_tools = self.live.cancel_tools()
+            if isinstance(raw_tools, (list, tuple, set)):
+                tools = [t for t in raw_tools if isinstance(t, asyncio.Future)]
         self.fresh_after = self.clock.now()
         for job in (self.transcription, self.job):
             if job and not job.done() and job != asyncio.current_task():
                 job.cancel()
                 await asyncio.gather(job, return_exceptions=True)
+        if tools:
+            # Never hang emergency stop waiting for a stalled provider socket.
+            await asyncio.wait(tools, timeout=2.0)
         if self.current:
             self.stopped.add(self.current)
             self.tasks.done(self.current)

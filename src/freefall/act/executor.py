@@ -170,6 +170,9 @@ class Executor:
         if cmd.verb not in INPUT_VERBS:
             res.posted_t = self.clock.now()
             return res
+        if cmd.verb == "type" and any(k in self.held.keys for k in ("control", "cmd", "rightcontrol", "rightcmd")):
+            res.error = "refused: cannot type while control or cmd is held"
+            return res
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
             res.events = plan_events(cmd, mapping, deepcopy(self.held))

@@ -29,8 +29,13 @@ def test_permanent_delete_confirms_before_the_decider(combo):
     assert not decider.calls
 
 
-@pytest.mark.parametrize("combo", ["win+l", "win+r", "rightwin+r"])
-def test_lock_and_run_are_not_hard_confirms(combo):
+def test_win_l_lock_screen_is_denied():
+    v = gate.SafetyGate().rule_check(parse_line("press win+l"))
+    assert v is not None and v.action == "deny"
+
+
+@pytest.mark.parametrize("combo", ["win+r", "rightwin+r"])
+def test_run_dialog_is_not_hard_confirm(combo):
     assert gate.SafetyGate().rule_check(parse_line(f"press {combo}")) is None
 
 

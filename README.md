@@ -42,19 +42,23 @@ While upstream `freefall` focuses primarily on macOS CLI/Swift workflows, **VoxP
    - Complete Windows desktop stack: PerMonitorV2 multi-display DPI mapping, Win32 `SendInput` with `OUR_TAG` self-event tagging, read-only `WH_KEYBOARD_LL` / `WH_MOUSE_LL` takeover & double-`Esc` emergency-stop hooks, Windows UI Automation (`IUIAutomation`), and a native Rust worker (`clients/windows/`).
    - Packaged with **Tauri v2 + `--onedir` standalone Brain** into a single `.exe` / `.msi` installer — **no Python, no pip, and no terminal commands required** for end users.
 2. **Skydive-Style Floating Pill, 3-Step Onboarding & Auto-Fading Overlay**
-   - Minimal top-center translucent floating dock (`Ctrl + Space`), live voice waveform, seamless voice/text switch (`Ctrl + D`), customizable reply bubbles, 3-step first-run setup wizard, and a click-through transparent overlay with `ttl_ms` auto-expiration so screen markers never linger.
-3. **Startup Local App & Capability Mirror**
+   - Minimal top-center translucent floating dock (`Ctrl + Space`), live voice waveform, seamless voice/text switch (`Ctrl + D`), customizable reply bubbles, a **3-step first-run setup wizard** (ending with a 1-click **Live Calculator Calculation Test** to verify your API key, screen vision, and Win32 input end-to-end), and a click-through transparent overlay with `ttl_ms` auto-expiration so screen markers never linger.
+3. **Built-in Lightweight Soft-Sandbox (Zero VM Overhead — Works on Windows 10/11 Home & Pro)**
+   - **App Cage (Single-App Lock)**: Lock VoxPilot strictly to one app (Edge, Chrome, Notepad, Calculator, or any custom app name). An amber `🔒 <App> ×` badge stays visible on the floating pill; the instant focus leaves that window—or the AI tries to open another app—VoxPilot blocks clicks, typing, and shortcuts before any event is injected.
+   - **Isolated Clean Browser Profile**: Launch Microsoft Edge or Google Chrome with an isolated `--user-data-dir` (`%LOCALAPPDATA%\VoxPilot\CleanBrowserProfile`) containing **zero personal cookies, saved passwords, bookmarks, or autofill**, auto-caged to that browser—one click in Settings (`Launch & Lock` / `Wipe Profile`) or by voice (`"open clean browser"` / `"打开干净浏览器"`).
+4. **Startup Local App & Capability Mirror**
    - Indexes Windows Registry, Start Menu shortcuts, UWP/Microsoft Store apps, and bilingual aliases at startup so commands like *"Open Calculator"* or *"Open Notepad"* launch immediately instead of searching menus visually.
-4. **Deep Optimization for Official OpenAI GPT (`GPT-6.1 Terra` + `GPT-Realtime-2.1`)**
+5. **Deep Optimization for Official OpenAI GPT (`GPT-6.1 Terra` + `GPT-Realtime-2.1`)**
    - Pooled HTTP/TLS keepalive & connection warmup for `OpenAIResponses`, configurable `reasoning.effort` speed mode, live audio+video screen control with mid-call typed steering, and 64-bit safe Windows UAC elevated-window detection.
-5. **Safety & Reliability Enhancements**
+6. **Hardened Safety Gate, Reliability & 12-Hour Upstream Security Watchdog**
+   - **Multi-Layer Safety Gate**: Blocks dangerous Unix/Windows commands (interpreter fetches, `cmd.exe` caret obfuscation, encoded PowerShell `-enc`, `Start-Process`, Defender tampering, `iex`/`%COMSPEC%`), Lock/Log-out/Force-Quit/Ctrl+Alt+Del chords, typing while `Ctrl`/`Cmd` is held, and oversized/queued-after-deny Live batches; enforces provider egress allowlists, bidirectional HMAC `owner_token` verification, interruptible per-character Windows typing, and a 450ms anti-typeahead guard on confirmation cards.
    - **Windows Capture Shield (`WDA_EXCLUDEFROMCAPTURE`)**: Hides VoxPilot's floating pill and overlay from AI screenshots by default while keeping them visible to you (toggleable in Settings for remote desktop).
    - **Repeat-Click / Stale-Screen Loop Guard**: Automatically pauses after 3 consecutive unchanged actions instead of burning API credits.
-   - **Per-App Rules UI & Diagnostic Run Journal**: Manage per-app safety notes in Settings, inspect timestamped steps by All / Actions / Errors, and copy diagnostic logs in one click.
+   - **Per-App Rules UI, Diagnostic Run Journal & Automated Security Watchdog**: Manage per-app safety notes in Settings, inspect timestamped steps by All / Actions / Errors, copy diagnostic logs in one click, and track upstream security patches automatically every 12 hours via GitHub Actions.
    - **0ms Bilingual Instant Commands**: Local zero-model shortcuts for scrolling, browser tabs, copy/paste, undo, zoom, and launching apps.
-6. **File-Level Incremental Delta Auto-Updater**
+7. **File-Level Incremental Delta Auto-Updater**
    - Automated GitHub Actions release pipeline generates `update-manifest.json` and `VoxPilot_delta_from_<old>_to_<new>.zip`; the desktop app verifies per-file SHA-256 digests with Zip-Slip guards and patches in-place in 1–2 seconds (with automatic full-installer fallback).
-7. **Shared Web Console & Mobile PWA Remote Pairing**
+8. **Shared Web Console & Mobile PWA Remote Pairing**
    - React + TypeScript frontend (`ui/`) shared across Tauri desktop, web browsers, and mobile PWAs using `Sec-WebSocket-Protocol` token authentication.
 
 ---
@@ -67,8 +71,8 @@ While upstream `freefall` focuses primarily on macOS CLI/Swift workflows, **VoxP
 2. Double-click to install.
 3. Complete the **3-step onboarding wizard**:
    - Paste your **official OpenAI API Key** (stored encrypted in Windows Credential Manager; never written to plaintext logs).
-   - Allow microphone access (or test local commands first).
-   - Say or type **"Open Calculator"** (`打开计算器`) or **"Scroll down"** (`向下滚动`).
+   - Allow microphone access (optional — you can also type anytime).
+   - Click **"Open Calculator & Calculate"** in Step 3 (`123 × 456`) to verify end-to-end vision & desktop control immediately.
 
 | Shortcut | Action |
 | :--- | :--- |

@@ -1,6 +1,6 @@
 {
   "upstream_repo": "walidboulanouar/freefall",
-  "last_ported_sha": "df37774",
-  "last_ported_date": "2026-12-16T12:40:30Z",
-  "notes": "Baseline synced through Freefall df37774 (interpreter-fetch deny, Windows caret/iex/comspec deny, self-launch guard, egress allowlist, HMAC owner proof, Windows interruptible typing, cross-session task ID isolation, anti-typeahead confirmation)."
+  "last_ported_sha": "2c67a77",
+  "last_ported_date": "2026-12-16T14:14:39Z",
+  "notes": "Baseline synced through Freefall 2c67a77 (Windows PowerShell encoded/Start-Process/Defender deny rules, lock/logout/ForceQuit chord denial, held-modifier typing guard, Live act batch cap & queued-after-deny drop, 2s Live stop timeout)."
 }

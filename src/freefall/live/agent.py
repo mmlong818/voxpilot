@@ -48,13 +48,21 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
+ACT_LINE_LIMIT = 12
+
 TOOLS = [
     ToolSpec(
         "act",
         "Run Freefall command lines in order (click @\"target\", type \"text\", press KEY, scroll, wait). Use @\"description\" or a find ref instead of coordinates.",
         {
             "type": "object",
-            "properties": {"lines": {"type": "array", "items": {"type": "string"}, "description": "One command per item."}},
+            "properties": {
+                "lines": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": f"One command per item, at most {ACT_LINE_LIMIT} per call.",
+                }
+            },
             "required": ["lines"],
         },
     ),
@@ -170,6 +178,8 @@ class LiveAgent:
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
         self.act_lock = asyncio.Lock()
+        # Bumped when an act line is denied; queued act calls abort cleanly.
+        self.denials = 0
         self.last_act_t: float | None = None
         self._force_frame = asyncio.Event()
         self.agent_text = ""
@@ -213,9 +223,14 @@ class LiveAgent:
         await asyncio.gather(*others, return_exceptions=True)
         await self.backend.close()
 
-    def cancel_tools(self) -> None:
+    def cancel_tools(self) -> list[asyncio.Task]:
+        current = asyncio.current_task()
+        cancelled: list[asyncio.Task] = []
         for t in list(self.tasks):
-            t.cancel()
+            if t is not current:
+                t.cancel()
+                cancelled.append(t)
+        return cancelled
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
@@ -415,9 +430,20 @@ class LiveAgent:
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
+        # Refuse oversized batches up front so a partial run is never retried blindly.
+        if len(lines) > ACT_LINE_LIMIT:
+            return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
+        batch = tuple(lines)
         done: list[str] = []
+        denials = self.denials
         async with self.act_lock:
-            for line in lines[:12]:
+            if self.denials != denials:
+                return {
+                    "ok": False,
+                    "done": done,
+                    "error": "skipped: an earlier action was denied, so this one did not run",
+                }
+            for line in batch:
                 resolved, err = await self._resolve_line(line.strip())
                 if err:
                     return {"ok": False, "done": done, "error": err}
@@ -427,6 +453,8 @@ class LiveAgent:
                 self.last_act_t = self.s.clock.now()
                 self.force_next_frame()
                 if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
+                    if "denied" in status:
+                        self.denials += 1
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
