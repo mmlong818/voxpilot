@@ -81,6 +81,12 @@ def _open_windows_app(name: str) -> str | None:
     if not target:
         return "open_not_found: empty app name"
 
+    from ..safety.sandbox import CLEAN_BROWSER_ALIASES, launch_clean_browser
+
+    if target.lower() in CLEAN_BROWSER_ALIASES:
+        _kind, err = launch_clean_browser()
+        return err
+
     from ..instant import safe_open_url
 
     safe_url = safe_open_url(target)

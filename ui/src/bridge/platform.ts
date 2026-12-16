@@ -39,6 +39,7 @@ export interface StoredSkydivePrefs {
   replyStyle: ReplyBubbleStyle;
   replySize: ReplyBubbleSize;
   captureShield: boolean;
+  allowedApp: string;
 }
 
 export interface NativeAgentStatus {
@@ -127,6 +128,7 @@ export const DEFAULT_SKYDIVE_PREFS: StoredSkydivePrefs = {
   replyStyle: "glass",
   replySize: "normal",
   captureShield: true,
+  allowedApp: "",
 };
 
 export function loadStoredPrefs(): StoredSkydivePrefs {
@@ -157,6 +159,7 @@ export function loadStoredPrefs(): StoredSkydivePrefs {
         parsed.replyStyle === "dark" || parsed.replyStyle === "accent" ? parsed.replyStyle : "glass",
       replySize: parsed.replySize === "large" ? "large" : "normal",
       captureShield: typeof parsed.captureShield === "boolean" ? parsed.captureShield : true,
+      allowedApp: typeof parsed.allowedApp === "string" ? parsed.allowedApp.trim().slice(0, 120) : "",
     };
   } catch {
     return { ...DEFAULT_SKYDIVE_PREFS };
@@ -209,7 +212,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.11",
+    appVersion: "0.3.12",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -457,6 +460,34 @@ export async function setCaptureShield(enabled: boolean): Promise<boolean> {
   } catch {
     return enabled;
   }
+}
+
+export interface CleanBrowserResult {
+  browser: string;
+  profileDir: string;
+  cageApp: string;
+}
+
+export async function launchCleanBrowser(
+  url?: string,
+  preferred?: string,
+): Promise<CleanBrowserResult> {
+  const tauri = getTauri();
+  if (!tauri) {
+    throw new Error("仅桌面客户端支持拉起本地干净浏览器分身");
+  }
+  return tauri.invoke<CleanBrowserResult>("launch_clean_browser", {
+    url: url || null,
+    preferred: preferred || null,
+  });
+}
+
+export async function resetCleanBrowserProfile(): Promise<boolean> {
+  const tauri = getTauri();
+  if (!tauri) {
+    throw new Error("仅桌面客户端支持清空本地干净浏览器分身数据");
+  }
+  return tauri.invoke<boolean>("reset_clean_browser_profile");
 }
 
 export async function syncOverlayWindow(visible: boolean, payload: OverlaySyncPayload): Promise<void> {

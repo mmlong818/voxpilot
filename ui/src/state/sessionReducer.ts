@@ -84,6 +84,7 @@ export function createInitialState(
       model_speed: "default",
       keep_focus: "automatic",
       confirmations: true,
+      allowed_app: "",
     },
     timeline: initialTimeline.slice(-MAX_TIMELINE),
     tasks: [],

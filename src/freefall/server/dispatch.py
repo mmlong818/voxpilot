@@ -209,6 +209,40 @@ class WireSink(Executor):
                     await s.emit("say", text=notice)
                     return ExecResult(cmd, error=f"elevated_window: {elev_title}")
 
+            # Soft-sandbox App Cage: strictly confine OS input & app launches to the user-selected app.
+            caged = (getattr(s, "allowed_app", "") or "").strip()
+            if caged and cmd.verb in MUTATING:
+                from ..instant import safe_open_url
+                from ..safety.sandbox import (
+                    CLEAN_BROWSER_ALIASES,
+                    app_matches_cage,
+                    is_browser_cage,
+                )
+
+                if cmd.verb == "open":
+                    open_target = str(cmd.args.get("text") or cmd.args.get("name") or "").strip()
+                    clean_browser_ok = is_browser_cage(caged) and open_target.lower() in CLEAN_BROWSER_ALIASES
+                    url_ok = is_browser_cage(caged) and safe_open_url(open_target) is not None
+                    if not url_ok and not clean_browser_ok and not app_matches_cage(caged, open_target):
+                        notice = f"软沙箱已拦截：当前仅允许操作「{caged}」，已阻止打开「{open_target}」。"
+                        await s.emit("say", text=notice)
+                        return ExecResult(cmd, error=f"app_cage_blocked: open {open_target!r} outside {caged!r}")
+                else:
+                    active_app = None
+                    if sys.platform == "win32":
+                        from ..act.win32 import foreground_app_name
+
+                        active_app = foreground_app_name()
+                    if not active_app:
+                        active_app = s.state.get("frontmost_app")
+                    if active_app and not app_matches_cage(caged, active_app):
+                        notice = (
+                            f"软沙箱已拦截：当前前台窗口是「{active_app}」，"
+                            f"专注锁笼仅允许操作「{caged}」，已暂停防止越界。"
+                        )
+                        await s.emit("say", text=notice)
+                        return ExecResult(cmd, error=f"app_cage_blocked: foreground={active_app!r} allowed={caged!r}")
+
             # Local bundled desktop mode: notify UI (cursor overlay / timeline) and execute directly on OS.
             await s.emit("computer.commands", cmds=[item])
             if self.live:

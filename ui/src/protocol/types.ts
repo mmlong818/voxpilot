@@ -20,6 +20,7 @@ export interface SessionPreferences {
   model_speed: ModelSpeed;
   keep_focus: KeepFocusMode;
   confirmations: boolean;
+  allowed_app?: string;
 }
 
 export type CaptureScope = "screen" | "app";
@@ -53,6 +54,7 @@ export interface SessionCreateData {
   mouse_speed?: MouseSpeed;
   model_speed?: ModelSpeed;
   keep_focus?: KeepFocusMode;
+  allowed_app?: string;
 }
 
 export interface InputTextAppendData {

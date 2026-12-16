@@ -2,6 +2,11 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.12] — 2026-12-16 (Lightweight Soft-Sandbox: App Cage + Clean Browser Profile)
+- **App Cage (专注单软件锁笼)**: Added an optional single-app soft-sandbox (`allowed_app` preference across WebSocket protocol, Brain `WireSink`, and desktop UI). When locked to an app (e.g., Edge, Chrome, Notepad, Calculator, or any custom app name with bilingual alias matching), VoxPilot blocks clicks, typing, shortcuts, and unrelated app launches the instant focus leaves that window—without needing Hyper-V or Windows Sandbox.
+- **Floating Dock Lock Pill**: Shows a compact amber `🔒 <App> ×` badge directly on the Skydive pill whenever App Cage is active, with one-click unlock.
+- **Isolated Clean Browser Profile (AI 专属干净浏览器分身)**: Launch Microsoft Edge or Google Chrome with an isolated `--user-data-dir` (`%LOCALAPPDATA%\VoxPilot\CleanBrowserProfile`) containing zero personal cookies, saved passwords, bookmarks, or autofill—directly from Settings (`启动并锁笼` / `清空分身`) or by voice (`打开干净浏览器` / `open clean browser`).
+
 ## [v0.3.11] — 2026-12-16 (Security Hardening + Automated Upstream Watchdog)
 - **SafetyGate Hardening**: Block interpreter-driven remote fetches (`python -c "$(curl ...)"`, `node -e`, `curl | pwsh`), Windows `cmd.exe` `^` caret obfuscation, `iex(...)`, `[scriptblock]::Create(...)`, `%COMSPEC%` / `$env:ComSpec`, `wmic shadowcopy delete`, and bash `$'...'` ANSI-C NUL truncation; prevent prompt injection from spawning `voxpilot` / `freefall` CLI agents with safety checks disabled.
 - **Provider Egress Allowlist (`safety/egress.py`)**: Restrict caller-requested providers/deciders/Live endpoints to user-configured targets or strictly local/loopback backends (and prevent repo-local `freefall.toml` from loosening allowlists).

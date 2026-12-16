@@ -10,6 +10,10 @@ use voxpilot_desktop_core::agent::{NativeAgentConfig, NativeAgentManager, Native
 use voxpilot_desktop_core::brain::{
     BrainLaunchConfig, BrainManager, BrainProcessStatus, DEFAULT_PORT,
 };
+use voxpilot_desktop_core::sandbox::{
+    launch_clean_browser as core_launch_clean_browser,
+    reset_clean_browser_profile as core_reset_clean_browser_profile, CleanBrowserResult,
+};
 use voxpilot_desktop_core::updater::{
     UpdateCheckResult, UpdateDownloadProgress, RELEASES_WEB_URL, TOKEN_CREATE_URL,
 };
@@ -327,6 +331,19 @@ fn set_capture_shield(
 }
 
 #[tauri::command]
+fn launch_clean_browser(
+    url: Option<String>,
+    preferred: Option<String>,
+) -> Result<CleanBrowserResult, String> {
+    core_launch_clean_browser(url.as_deref(), preferred.as_deref())
+}
+
+#[tauri::command]
+fn reset_clean_browser_profile() -> Result<bool, String> {
+    core_reset_clean_browser_profile()
+}
+
+#[tauri::command]
 fn sync_overlay(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
@@ -515,6 +532,8 @@ pub fn run() {
             set_compact_window,
             snap_dock_position,
             set_capture_shield,
+            launch_clean_browser,
+            reset_clean_browser_profile,
             sync_overlay,
         ])
         .run(tauri::generate_context!())

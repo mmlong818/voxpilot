@@ -98,6 +98,7 @@ class Session:
         self.mouse_speed = "balanced"
         self.model_speed = "default"
         self.keep_focus = "automatic"
+        self.allowed_app = ""
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -210,6 +211,17 @@ class Session:
             if not isinstance(data["confirmations"], bool):
                 raise ValueError("invalid confirmations")
             self.confirmations = data["confirmations"]
+        if "allowed_app" in data:
+            val = data["allowed_app"]
+            if val is None:
+                self.allowed_app = ""
+            elif isinstance(val, str):
+                cleaned = val.strip()[:120]
+                if cleaned and not cleaned.isprintable():
+                    raise ValueError("invalid allowed_app")
+                self.allowed_app = cleaned
+            else:
+                raise ValueError("invalid allowed_app")
         if "mode" in data:
             next_mode = data["mode"]
             if next_mode != self.mode:
@@ -225,6 +237,7 @@ class Session:
             "model_speed": self.model_speed,
             "keep_focus": self.keep_focus,
             "confirmations": self.confirmations,
+            "allowed_app": self.allowed_app,
         }
 
     async def reset_memory(self):
@@ -269,7 +282,7 @@ class Session:
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
             self.confirmations = False
-        self.apply_preferences({k: v for k, v in data.items() if k in ("custom_instructions", "mouse_speed", "model_speed", "keep_focus")})
+        self.apply_preferences({k: v for k, v in data.items() if k in ("custom_instructions", "mouse_speed", "model_speed", "keep_focus", "allowed_app")})
         self._loop = asyncio.get_running_loop()
         if self.host_exec:
             try:
@@ -669,6 +682,11 @@ class Session:
                 pass
         if self.custom_instructions:
             b.hints.append("User custom instructions (standing preferences): " + self.custom_instructions)
+        if self.allowed_app:
+            b.hints.append(
+                f"App Cage soft-sandbox ACTIVE: You are strictly restricted to interacting ONLY with {self.allowed_app!r}. "
+                "Never click, type into, or open any other application."
+            )
         if getattr(self.cfg, "app_notes", True):
             active_app = self.target_app or self.state.get("frontmost_app")
             if not active_app and self.host_exec and sys.platform == "win32":

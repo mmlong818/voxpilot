@@ -55,6 +55,8 @@ interface SkydiveSettingsProps {
   onReplyStyleChange: (style: ReplyBubbleStyle) => void;
   onReplySizeChange: (size: ReplyBubbleSize) => void;
   onCaptureShieldChange: (enabled: boolean) => void;
+  onLaunchCleanBrowser: (url?: string, lockCage?: boolean) => Promise<void>;
+  onResetCleanBrowser: () => Promise<void>;
   onClearTimeline: () => void;
   onResetMemory: () => void;
   onToggleTheme: () => void;
@@ -135,6 +137,8 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   onReplyStyleChange,
   onReplySizeChange,
   onCaptureShieldChange,
+  onLaunchCleanBrowser,
+  onResetCleanBrowser,
   onClearTimeline,
   onResetMemory,
   onToggleTheme,
@@ -162,6 +166,10 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   const [section, setSection] = useState<"skydive" | "advanced" | "activity">("skydive");
   const [activityFilter, setActivityFilter] = useState<"all" | "command" | "error">("all");
   const [copyLogNotice, setCopyLogNotice] = useState("");
+  const [customCageInput, setCustomCageInput] = useState("");
+  const [cleanBrowserUrl, setCleanBrowserUrl] = useState("");
+  const [sandboxMsg, setSandboxMsg] = useState("");
+  const [launchingBrowser, setLaunchingBrowser] = useState(false);
   const [pairNotice, setPairNotice] = useState("");
   const [providerInput, setProviderInput] = useState("");
   const [nativeMode, setNativeMode] = useState<"dry-run" | "background">("background");
@@ -408,6 +416,115 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
               />
               <span>{captureShield ? "已开启" : "已关闭"}</span>
             </label>
+          </div>
+
+          <div className="sd-row-col sd-row-divider">
+            <div className="sd-row-head">
+              <strong>轻量软沙箱：专注单软件锁笼</strong>
+              <span className="sd-muted">
+                {preferences.allowed_app ? `已锁定：仅限「${preferences.allowed_app}」` : "未限制（可操作任意窗口）"}
+              </span>
+            </div>
+            <div className="sd-hint">
+              开启后，AI 只能操作你选定的这一个软件，切到微信或桌面其他窗口时会自动拦截并停手，绝不越界。
+            </div>
+            <div className="sd-chip-row">
+              {(
+                [
+                  ["", "不限制"],
+                  ["Edge", "仅限 Edge"],
+                  ["Chrome", "仅限 Chrome"],
+                  ["记事本", "仅限 记事本"],
+                  ["计算器", "仅限 计算器"],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  className={`sd-chip ${(preferences.allowed_app || "") === val ? "is-active" : ""}`}
+                  style={
+                    (preferences.allowed_app || "") === val
+                      ? { background: "var(--sd-accent)", color: "var(--sd-accent-fg)" }
+                      : undefined
+                  }
+                  onClick={() => {
+                    onUpdatePreferences({ allowed_app: val });
+                    setSandboxMsg(val ? `软沙箱已锁定：仅允许操作「${val}」` : "已解除单软件锁笼限制");
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <form
+              className="sd-inline-group"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const target = customCageInput.trim();
+                onUpdatePreferences({ allowed_app: target });
+                setSandboxMsg(target ? `软沙箱已锁定：仅允许操作「${target}」` : "已解除单软件锁笼限制");
+              }}
+            >
+              <input
+                className="sd-field"
+                type="text"
+                value={customCageInput}
+                onChange={(e) => setCustomCageInput(e.target.value)}
+                placeholder="或输入自定义软件名（如 微信 / excel / wps）"
+              />
+              <button type="submit" className="sd-btn-ghost">
+                锁定
+              </button>
+            </form>
+
+            <div className="sd-row-head" style={{ marginTop: 8 }}>
+              <strong>AI 专属干净浏览器分身</strong>
+              <span className="sd-muted">零个人密码 · 零主号 Cookie</span>
+            </div>
+            <div className="sd-inline-group">
+              <input
+                className="sd-field"
+                type="text"
+                value={cleanBrowserUrl}
+                onChange={(e) => setCleanBrowserUrl(e.target.value)}
+                placeholder="可选起始网址（如 https://example.com，留空开空白页）"
+              />
+              <button
+                type="button"
+                className="sd-btn-primary"
+                disabled={launchingBrowser || !runtime.supportsNativeBrain}
+                onClick={async () => {
+                  setLaunchingBrowser(true);
+                  setSandboxMsg("");
+                  try {
+                    await onLaunchCleanBrowser(cleanBrowserUrl.trim() || undefined, true);
+                    setSandboxMsg("已拉起独立干净浏览器分身，并自动开启专注单软件锁笼！");
+                  } catch (err) {
+                    setSandboxMsg(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setLaunchingBrowser(false);
+                  }
+                }}
+              >
+                {launchingBrowser ? "启动中…" : "启动并锁笼"}
+              </button>
+              <button
+                type="button"
+                className="sd-btn-ghost"
+                disabled={launchingBrowser || !runtime.supportsNativeBrain}
+                onClick={async () => {
+                  try {
+                    await onResetCleanBrowser();
+                    setSandboxMsg("已清空干净浏览器分身的全部 Cookie 与缓存数据。");
+                  } catch (err) {
+                    setSandboxMsg(err instanceof Error ? err.message : String(err));
+                  }
+                }}
+              >
+                清空分身
+              </button>
+            </div>
+            {sandboxMsg && <div className="sd-hint">{sandboxMsg}</div>}
           </div>
 
           <div className="sd-row-col sd-row-divider">

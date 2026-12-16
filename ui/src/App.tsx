@@ -13,6 +13,7 @@ import {
   getUpdateProgress,
   hasCompletedOnboarding,
   hasUpdateToken,
+  launchCleanBrowser,
   listAppNotes,
   listSavedKeys,
   loadStoredPrefs,
@@ -20,6 +21,7 @@ import {
   openReleasesPage,
   openTokenCreatePage,
   removeAppNote,
+  resetCleanBrowserProfile,
   saveApiKey,
   saveStoredPrefs,
   saveStoredTimeline,
@@ -156,6 +158,7 @@ export const App: React.FC = () => {
         model_speed: stored.modelSpeed,
         mouse_speed: stored.mouseSpeed,
         keep_focus: stored.keepFocus,
+        allowed_app: stored.allowedApp,
       },
     };
   });
@@ -176,7 +179,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.11",
+    appVersion: "0.3.12",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -582,6 +585,7 @@ export const App: React.FC = () => {
         mouseSpeed: p.mouse_speed,
         modelSpeed: p.model_speed,
         keepFocus: p.keep_focus,
+        allowedApp: p.allowed_app ?? "",
       });
     },
     [handleBrainEvent, remoteToken],
@@ -640,6 +644,7 @@ export const App: React.FC = () => {
         replyStyle,
         replySize,
         captureShield,
+        allowedApp: next.allowed_app ?? "",
       });
       if (state.connection === "connected") {
         clientRef.current?.updatePreferences(patch);
@@ -661,6 +666,7 @@ export const App: React.FC = () => {
         replyStyle,
         replySize,
         captureShield,
+        allowedApp: p.allowed_app ?? "",
       });
       void snapDockPosition(pos);
     },
@@ -680,6 +686,7 @@ export const App: React.FC = () => {
         replyStyle: nextStyle,
         replySize,
         captureShield,
+        allowedApp: p.allowed_app ?? "",
       });
     },
     [captureShield, dockPosition, replySize],
@@ -698,6 +705,7 @@ export const App: React.FC = () => {
         replyStyle,
         replySize: nextSize,
         captureShield,
+        allowedApp: p.allowed_app ?? "",
       });
     },
     [captureShield, dockPosition, replyStyle],
@@ -716,11 +724,37 @@ export const App: React.FC = () => {
         replyStyle,
         replySize,
         captureShield: enabled,
+        allowedApp: p.allowed_app ?? "",
       });
       void setCaptureShield(enabled);
     },
     [dockPosition, replySize, replyStyle],
   );
+
+  const handleLaunchCleanBrowser = useCallback(
+    async (url?: string, lockCage = true) => {
+      const res = await launchCleanBrowser(url);
+      if (lockCage) {
+        const label = res.browser === "chrome" ? "Chrome" : "Edge";
+        handleUpdatePreferences({ allowed_app: label });
+      }
+      dispatch({
+        type: "set_reply",
+        text: `已启动独立干净 ${res.browser === "chrome" ? "Chrome" : "Edge"} 分身（零个人 Cookie/密码）${
+          lockCage ? "，并自动锁定软沙箱。" : "。"
+        }`,
+      });
+    },
+    [handleUpdatePreferences],
+  );
+
+  const handleResetCleanBrowser = useCallback(async () => {
+    await resetCleanBrowserProfile();
+    dispatch({
+      type: "set_reply",
+      text: "已清空 AI 干净浏览器分身的全部 Cookie 与缓存数据。",
+    });
+  }, []);
 
   const handleCycleSnap = useCallback(() => {
     const order: DockPosition[] = ["center", "left", "right"];
@@ -971,6 +1005,7 @@ export const App: React.FC = () => {
               dockPosition={dockPosition}
               replyStyle={replyStyle}
               replySize={replySize}
+              allowedApp={state.preferences.allowed_app ?? ""}
               settingsOpen={settingsOpen}
               lastReply={state.lastReply}
               pendingConfirm={state.pendingConfirm}
@@ -986,6 +1021,7 @@ export const App: React.FC = () => {
               onCycleSnap={handleCycleSnap}
               onToggleSettings={() => setSettingsOpen((v) => !v)}
               onDismissReply={() => dispatch({ type: "set_reply", text: null })}
+              onClearAllowedApp={() => handleUpdatePreferences({ allowed_app: "" })}
               onConfirmDecision={handleConfirmDecision}
             />
 
@@ -1020,6 +1056,8 @@ export const App: React.FC = () => {
                 onReplyStyleChange={handleReplyStyleChange}
                 onReplySizeChange={handleReplySizeChange}
                 onCaptureShieldChange={handleCaptureShieldChange}
+                onLaunchCleanBrowser={handleLaunchCleanBrowser}
+                onResetCleanBrowser={handleResetCleanBrowser}
                 onClearTimeline={() => dispatch({ type: "clear_timeline" })}
                 onResetMemory={handleResetMemory}
                 onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}

@@ -12,6 +12,7 @@ interface SkydiveDockProps {
   dockPosition: DockPosition;
   replyStyle?: ReplyBubbleStyle;
   replySize?: ReplyBubbleSize;
+  allowedApp?: string;
   settingsOpen: boolean;
   lastReply: string | null;
   pendingConfirm: ConfirmRequestData | null;
@@ -23,6 +24,7 @@ interface SkydiveDockProps {
   onCycleSnap: () => void;
   onToggleSettings: () => void;
   onDismissReply: () => void;
+  onClearAllowedApp?: () => void;
   onConfirmDecision: (confirmId: string, approved: boolean) => void;
 }
 
@@ -41,6 +43,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   dockPosition,
   replyStyle = "glass",
   replySize = "normal",
+  allowedApp = "",
   settingsOpen,
   lastReply,
   pendingConfirm,
@@ -52,6 +55,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   onCycleSnap,
   onToggleSettings,
   onDismissReply,
+  onClearAllowedApp,
   onConfirmDecision,
 }) => {
   const [countdown, setCountdown] = useState<number>(pendingConfirm?.countdown_s ?? 15);
@@ -136,6 +140,26 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
             aria-label="向 VoxPilot 输入指令"
           />
         </form>
+
+        {allowedApp.trim() && (
+          <button
+            type="button"
+            className="sd-key-pill is-saved"
+            style={{
+              flexShrink: 0,
+              cursor: "pointer",
+              fontSize: 11,
+              padding: "3px 8px",
+              border: "1px solid rgba(217, 119, 6, 0.35)",
+              background: "rgba(254, 243, 199, 0.85)",
+              color: "#92400e",
+            }}
+            title={`软沙箱已锁定仅操作「${allowedApp}」，点击解锁`}
+            onClick={() => onClearAllowedApp?.()}
+          >
+            🔒 {allowedApp} ×
+          </button>
+        )}
 
         <button
           type="button"

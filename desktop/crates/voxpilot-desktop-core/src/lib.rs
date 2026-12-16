@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod brain;
 pub mod notes;
+pub mod sandbox;
 pub mod updater;
 pub mod vault;
 
@@ -380,5 +381,29 @@ mod tests {
             r"C:\Users\Me\AppData\Local\VoxPilot\VoxPilot.exe",
         );
         assert!(ps.contains("delta-meta.json") && ps.contains("VoxPilot.exe"));
+    }
+
+    #[test]
+    fn clean_browser_url_validation_and_args_are_safe() {
+        use std::path::Path;
+        use crate::sandbox::{build_clean_browser_args, validate_optional_browser_url};
+
+        assert_eq!(validate_optional_browser_url(None).unwrap(), None);
+        assert_eq!(validate_optional_browser_url(Some("   ")).unwrap(), None);
+        assert_eq!(
+            validate_optional_browser_url(Some("https://example.com/a")).unwrap(),
+            Some("https://example.com/a".to_string())
+        );
+        assert!(validate_optional_browser_url(Some("file:///C:/Windows/win.ini")).is_err());
+        assert!(validate_optional_browser_url(Some("javascript:alert(1)")).is_err());
+        assert!(validate_optional_browser_url(Some("--remote-debugging-port=9222")).is_err());
+
+        let args = build_clean_browser_args(
+            Path::new("/tmp/voxpilot-clean"),
+            Some("https://example.com"),
+        );
+        assert!(args.iter().any(|a| a.starts_with("--user-data-dir=")));
+        assert!(args.iter().any(|a| a == "--no-first-run"));
+        assert!(args.iter().any(|a| a == "https://example.com"));
     }
 }

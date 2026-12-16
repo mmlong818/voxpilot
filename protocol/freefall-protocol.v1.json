@@ -113,7 +113,8 @@
         "custom_instructions": {"type": ["string", "null"], "maxLength": 2000},
         "mouse_speed": {"enum": ["deliberate", "balanced", "fast"]},
         "model_speed": {"enum": ["default", "fastest"]},
-        "keep_focus": {"enum": ["automatic", "always", "never"]}
+        "keep_focus": {"enum": ["automatic", "always", "never"]},
+        "allowed_app": {"type": ["string", "null"], "maxLength": 120}
       },
       "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },
@@ -127,7 +128,8 @@
         "mouse_speed": {"enum": ["deliberate", "balanced", "fast"]},
         "model_speed": {"enum": ["default", "fastest"]},
         "keep_focus": {"enum": ["automatic", "always", "never"]},
-        "confirmations": {"type": "boolean"}
+        "confirmations": {"type": "boolean"},
+        "allowed_app": {"type": ["string", "null"], "maxLength": 120}
       },
       "examples": [{"custom_instructions": "Use Chinese", "mouse_speed": "deliberate", "model_speed": "fastest", "keep_focus": "automatic"}]
     },
@@ -293,7 +295,8 @@
         "mouse_speed": {"enum": ["deliberate", "balanced", "fast"]},
         "model_speed": {"enum": ["default", "fastest"]},
         "keep_focus": {"enum": ["automatic", "always", "never"]},
-        "confirmations": {"type": "boolean"}
+        "confirmations": {"type": "boolean"},
+        "allowed_app": {"type": "string", "maxLength": 120}
       },
       "examples": [{"mode": "dry-run", "custom_instructions": "", "mouse_speed": "balanced", "model_speed": "default", "keep_focus": "automatic", "confirmations": true}]
     },

@@ -53,6 +53,7 @@ export interface ConnectOptions {
   mouseSpeed?: MouseSpeed;
   modelSpeed?: ModelSpeed;
   keepFocus?: KeepFocusMode;
+  allowedApp?: string;
   displays?: DisplayInfo[];
   clientName?: string;
 }
@@ -134,6 +135,7 @@ export class VoxPilotClient {
           mouse_speed: opts.mouseSpeed ?? "balanced",
           model_speed: opts.modelSpeed ?? "default",
           keep_focus: opts.keepFocus ?? "automatic",
+          ...(opts.allowedApp ? { allowed_app: opts.allowedApp } : {}),
           capabilities: ["voice.out"],
         },
       });
