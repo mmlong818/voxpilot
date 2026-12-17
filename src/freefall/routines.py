@@ -155,7 +155,9 @@ class RoutineStore:
 
 def extract_replayable_steps(confirmed_lines: list[str]) -> list[str]:
     """Keep valid, replayable action steps (open/wait/click/double/type/press/scroll) from a completed run."""
-    replayable_verbs = MUTATING | {"wait"}
+    from .commands import ELEMENT_REF_VERBS
+
+    replayable_verbs = (MUTATING - ELEMENT_REF_VERBS) | {"wait"}
     steps: list[str] = []
     for raw in confirmed_lines:
         line = (raw or "").strip()

@@ -91,52 +91,61 @@ class OpenAIResponses:
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
-        client = _http.client(self.base_url)
-        async with client.stream(
-            "POST",
-            f"{self.base_url}/responses",
-            headers={"Authorization": f"Bearer {key}"},
-            json=body,
-        ) as response:
-            self.timing.mark_headers()
-            if not response.is_success:
-                detail = ""
-                try:
-                    payload = json.loads((await response.aread()).decode("utf-8", "replace"))
-                    err_obj = payload.get("error") if isinstance(payload, dict) else None
-                    if isinstance(err_obj, dict) and err_obj.get("message"):
-                        detail = f": {str(err_obj['message'])[:160]}"
-                except Exception:
-                    pass
-                raise ProviderError(
-                    f"OpenAI Responses ({self.model} @ {httpx.URL(self.base_url).host}): HTTP {response.status_code}{detail}"
-                )
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    self.timing.mark_done()
-                    return
-                event = json.loads(data)
-                kind = event["type"]
-                if kind == "response.output_text.delta":
-                    self.timing.mark_token()
-                    yield event["delta"]
-                elif kind == "response.completed":
-                    self.timing.mark_done()
-                    usage = event["response"].get("usage") or {}
-                    self.timing.input_tokens = usage.get("input_tokens")
-                    self.timing.output_tokens = usage.get("output_tokens")
-                    return
-                elif kind in (
-                    "error",
-                    "response.failed",
-                    "response.incomplete",
-                    "response.refusal.done",
-                ):
-                    raise ProviderError(f"OpenAI Responses ({self.model}): {kind}")
-            raise ProviderError(f"Responses stream ended prematurely ({self.model})")
+        yielded = False
+        for attempt in range(2):
+            client = _http.client(self.base_url)
+            try:
+                async with client.stream(
+                    "POST",
+                    f"{self.base_url}/responses",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json=body,
+                ) as response:
+                    self.timing.mark_headers()
+                    if not response.is_success:
+                        detail = ""
+                        try:
+                            payload = json.loads((await response.aread()).decode("utf-8", "replace"))
+                            err_obj = payload.get("error") if isinstance(payload, dict) else None
+                            if isinstance(err_obj, dict) and err_obj.get("message"):
+                                detail = f": {str(err_obj['message'])[:160]}"
+                        except Exception:
+                            pass
+                        raise ProviderError(
+                            f"OpenAI Responses ({self.model} @ {httpx.URL(self.base_url).host}): HTTP {response.status_code}{detail}"
+                        )
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            self.timing.mark_done()
+                            return
+                        event = json.loads(data)
+                        kind = event["type"]
+                        if kind == "response.output_text.delta":
+                            self.timing.mark_token()
+                            yielded = True
+                            yield event["delta"]
+                        elif kind == "response.completed":
+                            self.timing.mark_done()
+                            usage = event["response"].get("usage") or {}
+                            self.timing.input_tokens = usage.get("input_tokens")
+                            self.timing.output_tokens = usage.get("output_tokens")
+                            return
+                        elif kind in (
+                            "error",
+                            "response.failed",
+                            "response.incomplete",
+                            "response.refusal.done",
+                        ):
+                            raise ProviderError(f"OpenAI Responses ({self.model}): {kind}")
+                    raise ProviderError(f"Responses stream ended prematurely ({self.model})")
+            except httpx.TransportError:
+                if yielded or attempt > 0:
+                    raise
+                await _http.reset(self.base_url)
+                self.timing = StreamTiming()
 
 
 def create(model, config):

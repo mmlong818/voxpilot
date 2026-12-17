@@ -45,11 +45,18 @@ def stale(cmd, frame, latest, now):
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
     box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
 
-    def pixels(f):
+    def patch(f):
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            return im.crop(box).convert("L").tobytes()
 
-    return pixels(frame) != pixels(latest)
+    a_bytes = patch(frame)
+    b_bytes = patch(latest)
+    if len(a_bytes) != len(b_bytes):
+        return True
+    if not a_bytes:
+        return False
+    mean_diff = sum(abs(x - y) for x, y in zip(a_bytes, b_bytes)) / len(a_bytes)
+    return mean_diff >= 8.0
 
 
 class WireGate(SafetyGate):
@@ -370,12 +377,31 @@ class SessionBrain(Brain):
         error = timing.extra.get("error")
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
-            self.interrupt("command rejected")
+            hard_block_prefixes = (
+                "user_took_control",
+                "app_cage_blocked",
+                "elevated_window",
+                "dry_run_only",
+                "guide_mode",
+                "background_uia_unsupported",
+            )
+            err_str = str(error or "")
+            is_hard_block = (
+                timing.extra.get("verdict") == "deny"
+                or not getattr(s, "host_exec", False)
+                or err_str.startswith(hard_block_prefixes)
+            )
             if error == "stale_target":
+                self.interrupt("stale_target")
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
-                    self.killswitch.trigger("no fresh frame")
-            else:
+                    if not getattr(s, "host_exec", False):
+                        self.killswitch.trigger("no fresh frame")
+            elif is_hard_block:
+                self.interrupt("command rejected")
                 self.killswitch.trigger("command failed or denied")
+            else:
+                # Recoverable host_exec error: stop the rest of this turn's batch and let the planner adapt next turn.
+                self.interrupt("command_error")
 
     async def report(self, timing):
         c = timing.clocks()

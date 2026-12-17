@@ -170,6 +170,7 @@ class ElementStore:
 
     def clear(self) -> None:
         self.latest = None
+        self.received = 0
 
     def for_frame(self, width: int, height: int) -> ElementTable | None:
         t = self.latest

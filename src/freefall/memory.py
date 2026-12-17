@@ -926,12 +926,12 @@ class AppMemoryStore:
 
         # Extract per-action outcomes from Brain timings (has exact verdict & app_response_t)
         for t in timings or ():
-            raw = getattr(t, "raw", "") or ""
-            verb = getattr(t, "verb", "") or ""
+            raw = getattr(t, "command", None) or getattr(t, "raw", "") or ""
+            verb = getattr(t, "verb", None) or (raw.strip().split(None, 1)[0].lower() if raw.strip() else "")
             if verb in {"say", "done", "wait", "point_at", "circle", "arrow"}:
                 continue
             sanitized = sanitize_action_for_memory(raw)
-            if not sanitized:
+            if not sanitized or re.match(r"^(?:press|click|focus|type|set_value|point)\s+#\d+\b", sanitized, re.I):
                 continue
             extra = getattr(t, "extra", {}) or {}
             verdict = extra.get("verdict")
@@ -967,7 +967,7 @@ class AppMemoryStore:
         if not worked and not avoid and confirmed:
             for line in confirmed:
                 sanitized = sanitize_action_for_memory(line)
-                if not sanitized:
+                if not sanitized or re.match(r"^(?:press|click|focus|type|set_value|point)\s+#\d+\b", sanitized, re.I):
                     continue
                 low = line.lower()
                 if "refused" in low or "failed" in low or "denied" in low:
@@ -1050,25 +1050,38 @@ class AppMemoryStore:
                     f"{c.name}({c.role}{'@' + c.region if c.region else ''})" for c in top_ctrls
                 )
                 lines.append(f"  - Discovered controls: {ctrl_desc}")
-            if prof.working_tactics:
-                top_ok = prof.working_tactics[:5]
+            stable_ok = [
+                t
+                for t in prof.working_tactics
+                if not re.match(r"^(?:press|click|focus|type|set_value|point)\s+#\d+\b", t.action, re.I)
+            ][:5]
+            if stable_ok:
                 ok_desc = "; ".join(
                     f"{t.action} [ok×{t.hits}{f', for:{t.context[:24]}' if t.context else ''}]"
-                    for t in top_ok
+                    for t in stable_ok
                 )
                 lines.append(f"  - Proven tactics: {ok_desc}")
-            if prof.pitfalls:
-                top_bad = prof.pitfalls[:4]
+            stable_bad = [
+                p
+                for p in prof.pitfalls
+                if not re.match(r"^(?:press|click|focus|type|set_value|point)\s+#\d+\b", p.action, re.I)
+            ][:4]
+            if stable_bad:
                 bad_desc = "; ".join(
                     f"{p.action} [avoid×{p.fails}{f', note:{p.context[:30]}' if p.context else ''}]"
-                    for p in top_bad
+                    for p in stable_bad
                 )
                 lines.append(f"  - Past pitfalls to avoid: {bad_desc}")
             if prof.episodes:
                 ep = prof.episodes[0]
                 ep_bits = [f"last={ep.outcome} ({ep.goal[:36]})"]
-                if ep.worked:
-                    ep_bits.append("worked=" + " -> ".join(ep.worked[:3]))
+                ep_worked = [
+                    w
+                    for w in ep.worked
+                    if not re.match(r"^(?:press|click|focus|type|set_value|point)\s+#\d+\b", w, re.I)
+                ][:3]
+                if ep_worked:
+                    ep_bits.append("worked=" + " -> ".join(ep_worked))
                 if ep.avoid:
                     ep_bits.append("avoid=" + ", ".join(ep.avoid[:2]))
                 lines.append("  - Recent attempt: " + "; ".join(ep_bits))

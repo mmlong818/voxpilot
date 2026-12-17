@@ -43,6 +43,19 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     return c
 
 
+async def reset(base_url: str = "") -> None:
+    """Drop and close a single pooled client (e.g. after a stale keep-alive disconnect)."""
+    entry = _clients.pop(base_url, None)
+    if entry is None:
+        return
+    owner, c = entry
+    try:
+        if owner is asyncio.get_running_loop() and not c.is_closed:
+            await c.aclose()
+    except Exception:
+        pass
+
+
 async def aclose_all() -> None:
     """Close this loop's pooled clients. Clients from another loop cannot be
     closed safely from here; they are dropped and reclaimed by the GC."""

@@ -1039,11 +1039,14 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        if self.host_exec and not self.target_app:
+            # Never inherit a stale UIA element table from a previous run or window.
+            self.elements.clear()
         if self.host_exec and sys.platform == "win32" and not guide:
             self._refresh_host_elements()
         use_elements = (
             self.elements
-            if (self.target_app or (self.host_exec and self.elements.latest is not None)) and not self.local
+            if (self.target_app or (self.host_exec and sys.platform == "win32" and not guide)) and not self.local
             else None
         )
         def _emit_task_progress(prog: dict) -> None:
@@ -1063,6 +1066,11 @@ class Session:
             telemetry=self.telemetry,
             on_progress=_emit_task_progress if planning else None,
             region_grabber=self._grab_host_region if (self.host_exec or self.local) else None,
+            before_turn=(
+                self._refresh_host_elements
+                if (self.host_exec and sys.platform == "win32" and not guide and planning)
+                else None
+            ),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
@@ -1150,11 +1158,12 @@ class Session:
             ))
         return b
 
-    def _refresh_host_elements(self) -> None:
+    def _refresh_host_elements(self, frame=None) -> None:
         """Scan the Windows foreground window via UIA into `self.elements` (bounded <180ms)."""
         try:
-            frame = self.ring.newest()
+            frame = frame or self.ring.newest()
             if frame is None:
+                self.elements.clear()
                 return
             from ..act.ax import foreground_elements
 
@@ -1178,8 +1187,10 @@ class Session:
                         )
                     except Exception:
                         pass
+            else:
+                self.elements.clear()
         except Exception:
-            pass
+            self.elements.clear()
 
     def idle(self):
         if self.stopping or self.job and not self.job.done():
@@ -1317,7 +1328,10 @@ class Session:
 
     async def fresh(self):
         if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+            if not await self.ring.wait_for(
+                lambda f: max(f.t, float(f.meta.get("verified_t", 0.0) or 0.0)) > self.fresh_after,
+                5,
+            ):
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
@@ -1375,18 +1389,21 @@ class Session:
                     await self.publish_routines()
                 await self._record_attempt_memory(b, t.title, "success")
             if result.status != "done":
+                from ..redact import redact
+
                 self.stopped.add(t.id)
                 loop_reason = getattr(b, "_loop_guard_reason", None)
-                await self._record_attempt_memory(b, t.title, "failed", error_note=loop_reason or result.status)
+                raw_reason = redact(str(result.error or result.summary or "")).strip()[:180]
+                await self._record_attempt_memory(b, t.title, "failed", error_note=loop_reason or raw_reason or result.status)
                 if loop_reason:
                     await self.emit("say", text=loop_reason)
                     await self.emit("error", code="loop_guard", message=loop_reason)
                 else:
-                    await self.emit(
-                        "error",
-                        code=result.status,
-                        message="Task ended without verification",
-                    )
+                    if self.host_exec and raw_reason:
+                        msg = f"任务未完成（{result.status}）：{raw_reason}"
+                    else:
+                        msg = "Task ended without verification"
+                    await self.emit("error", code=result.status, message=msg)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)

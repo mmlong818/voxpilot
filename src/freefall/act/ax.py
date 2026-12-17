@@ -491,6 +491,34 @@ def _set_value_uia(element: AXElement, text: str, *, uia_mod=None) -> bool:
     return False
 
 
+def _is_self_window_win32(hwnd: int) -> bool:
+    """True when `hwnd` belongs to VoxPilot itself (floating pill / settings window)."""
+    if not hwnd or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        import os
+
+        user32 = ctypes.windll.user32
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value and pid.value == os.getpid():
+            return True
+        title_buf = ctypes.create_unicode_buffer(128)
+        if user32.GetWindowTextW(hwnd, title_buf, 128):
+            title = title_buf.value.strip().lower()
+            if title == "voxpilot" or title.startswith("voxpilot "):
+                return True
+        from .win32 import foreground_app_name
+
+        app = (foreground_app_name() or "").strip().lower()
+        if app in {"voxpilot", "voxpilot-desktop", "voxpilot.exe", "voxpilot-desktop.exe"}:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def foreground_elements(
     frame_w: int,
     frame_h: int,
@@ -498,6 +526,7 @@ def foreground_elements(
     *,
     max_elements: int = 80,
     time_budget_s: float = 0.18,
+    skip_self: bool = True,
     client=None,
     uia_mod=None,
 ) -> tuple[list[dict], list[tuple[int, int, int, int]]]:
@@ -522,6 +551,8 @@ def foreground_elements(
             import ctypes
 
             hwnd = ctypes.windll.user32.GetForegroundWindow()
+            if hwnd and skip_self and _is_self_window_win32(int(hwnd)):
+                return [], []
             if hwnd and hasattr(client, "ElementFromHandle"):
                 root = client.ElementFromHandle(hwnd)
         if root is None and hasattr(client, "GetFocusedElement"):
@@ -597,7 +628,7 @@ def password_rects(frame_w: int, frame_h: int, display=None, *, time_budget_s: f
     """Return frame-pixel bounding boxes `(x, y, w, h)` of visible password inputs in the foreground window."""
     if sys.platform != "win32":
         return []
-    _, pwd = foreground_elements(frame_w, frame_h, display, max_elements=1, time_budget_s=time_budget_s)
+    _, pwd = foreground_elements(frame_w, frame_h, display, max_elements=1, time_budget_s=time_budget_s, skip_self=False)
     return pwd
 
 

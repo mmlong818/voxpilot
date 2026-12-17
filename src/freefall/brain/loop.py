@@ -159,6 +159,7 @@ class Brain:
         elements=None,
         on_progress: Callable[[dict], object] | None = None,
         region_grabber: Callable[[Frame, tuple[int, int, int, int]], object] | None = None,
+        before_turn: Callable[[Frame], object] | None = None,
     ):
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -183,6 +184,7 @@ class Brain:
         self.user_idle = user_idle
         self.on_progress = on_progress
         self.region_grabber = region_grabber
+        self.before_turn = before_turn
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
@@ -190,6 +192,7 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        self._interrupt_reason: str = ""
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
@@ -243,6 +246,7 @@ class Brain:
 
     def interrupt(self, reason: str = "user input") -> None:
         """Called from the input monitor (any thread) when the user takes over."""
+        self._interrupt_reason = reason
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
@@ -628,6 +632,13 @@ class Brain:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        if self.before_turn is not None:
+            try:
+                res = self.before_turn(frame)
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                pass
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
@@ -1013,14 +1024,19 @@ class Brain:
                 result.status = "timeout"
                 break
             if self.interrupted.is_set():
+                reason = self._interrupt_reason
+                self._interrupt_reason = ""
                 released = self.executor.release_all()
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
-                self.print("interrupted: waiting for the user to be idle for 1.5 s")
-                while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
-                    await asyncio.sleep(0.1)
                 self.interrupted.clear()
-                self.feedback.append("The user interrupted; re-check the screen before acting.")
+                if reason in ("stale_target", "command_error", "needs_replan"):
+                    self.feedback.append("The screen or command state changed; re-check the latest screenshot and continue.")
+                else:
+                    self.print("interrupted: waiting for the user to be idle for 1.5 s")
+                    while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
+                        await asyncio.sleep(0.1)
+                    self.feedback.append("The user interrupted; re-check the screen before acting.")
             turn += 1
             early = None
             if (
