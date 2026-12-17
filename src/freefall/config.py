@@ -118,9 +118,9 @@ class Config:
     dry_run: bool = True
 
     # capture
-    max_edge: int = 1280
+    max_edge: int = 1600
     fps: float = 4.0
-    jpeg_quality: int = 70
+    jpeg_quality: int = 84
     change_threshold: float = 1.5  # mean abs diff (0..255) on a small gray thumbnail
     heartbeat_s: float = 2.0  # keep a frame at least this often even if unchanged
     ring_size: int = 8

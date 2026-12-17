@@ -14,6 +14,7 @@ import type {
   ModelSpeed,
   MouseSpeed,
   NackScope,
+  ScheduleSaveData,
   SessionMode,
   SessionPreferences,
 } from "./types";
@@ -318,5 +319,28 @@ export class VoxPilotClient {
 
   cancelDemo(): boolean {
     return this.send({ type: "demo.cancel", data: {} });
+  }
+
+  listSchedules(): boolean {
+    return this.send({ type: "schedule.list", data: {} });
+  }
+
+  saveSchedule(data: ScheduleSaveData): boolean {
+    return this.send({ type: "schedule.save", data });
+  }
+
+  toggleSchedule(id: string, enabled?: boolean): boolean {
+    return this.send({
+      type: "schedule.toggle",
+      data: typeof enabled === "boolean" ? { id, enabled } : { id },
+    });
+  }
+
+  deleteSchedule(id: string): boolean {
+    return this.send({ type: "schedule.delete", data: { id } });
+  }
+
+  runScheduleNow(id: string): boolean {
+    return this.send({ type: "schedule.run_now", data: { id } });
   }
 }

@@ -12,8 +12,13 @@ from .base import Frame, Message, ProviderError, StreamTiming
 
 
 def image_part(frame: Frame):
-    data = base64.b64encode(frame.jpeg).decode("ascii")
-    return {"type": "input_image", "image_url": "data:image/jpeg;base64," + data}
+    raw = frame.jpeg
+    mime = "image/png" if raw.startswith(b"\x89PNG") else "image/jpeg"
+    data = base64.b64encode(raw).decode("ascii")
+    part = {"type": "input_image", "image_url": f"data:{mime};base64," + data}
+    if (getattr(frame, "label", "") or "").startswith("inspect"):
+        part["detail"] = "high"
+    return part
 
 
 def inputs(messages, images):

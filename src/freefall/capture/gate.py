@@ -21,14 +21,23 @@ def downscale(img: Image.Image, max_edge: int) -> Image.Image:
     size = fit_size(img.width, img.height, max_edge)
     if size == img.size:
         return img
-    return img.resize(size, Image.Resampling.BILINEAR)
+    return img.resize(size, Image.Resampling.LANCZOS)
 
 
-def encode_jpeg(img: Image.Image, quality: int = 70) -> bytes:
+def encode_jpeg(img: Image.Image, quality: int = 84) -> bytes:
     if img.mode != "RGB":
         img = img.convert("RGB")
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=False)
+    # subsampling=0 (4:4:4) keeps small colored UI text & quota numbers razor sharp.
+    img.save(buf, format="JPEG", quality=quality, subsampling=0, optimize=False)
+    return buf.getvalue()
+
+
+def encode_png(img: Image.Image) -> bytes:
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", compress_level=3)
     return buf.getvalue()
 
 

@@ -21,6 +21,9 @@ import type {
   ModelSpeed,
   MouseSpeed,
   RoutineItem,
+  ScheduledJobItem,
+  ScheduleKind,
+  ScheduleSaveData,
   SessionMode,
   SessionPreferences,
   TaskUpdatedData,
@@ -56,6 +59,7 @@ interface SkydiveSettingsProps {
   timeline: TimelineEntry[];
   tasks: TaskUpdatedData[];
   routines: RoutineItem[];
+  schedules: ScheduledJobItem[];
   canSaveLastRoutine: boolean;
   lastRoutineTitle: string;
   memorySnapshot: MemorySnapshot | null;
@@ -70,6 +74,10 @@ interface SkydiveSettingsProps {
   onResetCleanBrowser: () => Promise<void>;
   onSaveLastRoutine: (name?: string) => void;
   onDeleteRoutine: (name: string) => void;
+  onSaveSchedule: (data: ScheduleSaveData) => void;
+  onToggleSchedule: (id: string, enabled: boolean) => void;
+  onDeleteSchedule: (id: string) => void;
+  onRunScheduleNow: (id: string) => void;
   onRefreshMemory: () => void;
   onForgetMemory: (app?: string, clearAll?: boolean) => void;
   onStartDemo: (name?: string) => void;
@@ -191,6 +199,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   timeline,
   tasks,
   routines,
+  schedules,
   canSaveLastRoutine,
   lastRoutineTitle,
   memorySnapshot,
@@ -205,6 +214,10 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   onResetCleanBrowser,
   onSaveLastRoutine,
   onDeleteRoutine,
+  onSaveSchedule,
+  onToggleSchedule,
+  onDeleteSchedule,
+  onRunScheduleNow,
   onRefreshMemory,
   onForgetMemory,
   onStartDemo,
@@ -243,6 +256,13 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   const [maskedAppsInput, setMaskedAppsInput] = useState(preferences.privacy_masked_apps ?? "");
   const [routineNameInput, setRoutineNameInput] = useState("");
   const [routineMsg, setRoutineMsg] = useState("");
+  const [schedCommandInput, setSchedCommandInput] = useState("");
+  const [schedKind, setSchedKind] = useState<ScheduleKind>("daily");
+  const [schedTime, setSchedTime] = useState("09:00");
+  const [schedIntervalMin, setSchedIntervalMin] = useState(60);
+  const [schedWeekday, setSchedWeekday] = useState(0);
+  const [schedDelayMin, setSchedDelayMin] = useState(30);
+  const [schedMsg, setSchedMsg] = useState("");
   const [memoryMsg, setMemoryMsg] = useState("");
   const [expandedMemApp, setExpandedMemApp] = useState<string | null>(null);
   const [pairNotice, setPairNotice] = useState("");
@@ -846,6 +866,176 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                         type="button"
                         className="sd-btn-danger-link"
                         onClick={() => onDeleteRoutine(rt.name)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Group 4b: Scheduled / Recurring Local Tasks */}
+          <div className="sd-row-col sd-row-divider">
+            <div className="sd-row-head">
+              <strong>⏰ 定时触发任务</strong>
+              <span className="sd-muted">{schedules.length} 个</span>
+            </div>
+            <div className="sd-hint">
+              到点自动帮你执行指定指令或快捷剧本（软件最小化到托盘也可运行，同样受红框审核与双击 Esc 急停保护）。
+            </div>
+            <form
+              className="sd-row-col"
+              style={{ gap: 8 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cmd = schedCommandInput.trim();
+                if (!cmd) {
+                  setSchedMsg("请先填写到点后要执行的指令。");
+                  return;
+                }
+                onSaveSchedule({
+                  command: cmd,
+                  kind: schedKind,
+                  time_hhmm: schedTime || "09:00",
+                  interval_min: schedIntervalMin,
+                  weekday: schedWeekday,
+                  delay_min: schedKind === "once" ? schedDelayMin : 0,
+                  enabled: true,
+                });
+                setSchedCommandInput("");
+                setSchedMsg("✓ 已添加定时任务，到点后将自动触发。");
+              }}
+            >
+              <input
+                className="sd-field"
+                type="text"
+                value={schedCommandInput}
+                onChange={(e) => setSchedCommandInput(e.target.value)}
+                placeholder="输入到点要做的事（如：查看剩余额度 / 按类型整理下载文件夹）"
+              />
+              <div className="sd-inline-group">
+                <select
+                  className="sd-select"
+                  value={schedKind}
+                  onChange={(e) => setSchedKind(e.target.value as ScheduleKind)}
+                  aria-label="定时频率"
+                >
+                  <option value="daily">每天定时</option>
+                  <option value="interval">每隔几小时</option>
+                  <option value="weekly">每周定时</option>
+                  <option value="once">单次倒计时</option>
+                </select>
+                {schedKind === "weekly" && (
+                  <select
+                    className="sd-select"
+                    value={schedWeekday}
+                    onChange={(e) => setSchedWeekday(Number(e.target.value))}
+                    aria-label="星期几"
+                  >
+                    <option value={0}>周一</option>
+                    <option value={1}>周二</option>
+                    <option value={2}>周三</option>
+                    <option value={3}>周四</option>
+                    <option value={4}>周五</option>
+                    <option value={5}>周六</option>
+                    <option value={6}>周日</option>
+                  </select>
+                )}
+                {(schedKind === "daily" || schedKind === "weekly") && (
+                  <input
+                    className="sd-field"
+                    style={{ maxWidth: 112 }}
+                    type="time"
+                    value={schedTime}
+                    onChange={(e) => setSchedTime(e.target.value)}
+                    aria-label="触发时间"
+                  />
+                )}
+                {schedKind === "interval" && (
+                  <select
+                    className="sd-select"
+                    value={schedIntervalMin}
+                    onChange={(e) => setSchedIntervalMin(Number(e.target.value))}
+                    aria-label="重复间隔"
+                  >
+                    <option value={15}>每 15 分钟</option>
+                    <option value={30}>每 30 分钟</option>
+                    <option value={60}>每 1 小时</option>
+                    <option value={120}>每 2 小时</option>
+                    <option value={240}>每 4 小时</option>
+                    <option value={720}>每 12 小时</option>
+                  </select>
+                )}
+                {schedKind === "once" && (
+                  <>
+                    <select
+                      className="sd-select"
+                      value={schedDelayMin}
+                      onChange={(e) => setSchedDelayMin(Number(e.target.value))}
+                      aria-label="倒计时时长"
+                    >
+                      <option value={15}>15 分钟后</option>
+                      <option value={30}>30 分钟后</option>
+                      <option value={60}>1 小时后</option>
+                      <option value={120}>2 小时后</option>
+                      <option value={0}>指定时刻</option>
+                    </select>
+                    {schedDelayMin === 0 && (
+                      <input
+                        className="sd-field"
+                        style={{ maxWidth: 112 }}
+                        type="time"
+                        value={schedTime}
+                        onChange={(e) => setSchedTime(e.target.value)}
+                        aria-label="单次触发时刻"
+                      />
+                    )}
+                  </>
+                )}
+                <button
+                  type="submit"
+                  className="sd-btn-primary"
+                  disabled={connection !== "connected" || !schedCommandInput.trim()}
+                >
+                  添加定时
+                </button>
+              </div>
+            </form>
+            {schedMsg && <div className="sd-hint">{schedMsg}</div>}
+            {schedules.length > 0 && (
+              <div className="sd-routine-list">
+                {schedules.map((sc) => (
+                  <div key={sc.id} className="sd-routine-item">
+                    <div className="sd-row-label">
+                      <strong>
+                        ⏰ {sc.name} · {sc.schedule_label || sc.kind}
+                      </strong>
+                      <span>
+                        {sc.enabled ? `下次：${sc.next_run_text || "即将"}` : "已暂停"}
+                        {sc.run_count > 0 ? ` · 已运行 ${sc.run_count} 次` : ""}
+                        {sc.last_note ? ` · ${sc.last_note}` : ""}
+                      </span>
+                    </div>
+                    <div className="sd-inline-group">
+                      <ToggleSwitch
+                        checked={sc.enabled}
+                        label={`启用定时任务 ${sc.name}`}
+                        onChange={(next) => onToggleSchedule(sc.id, next)}
+                      />
+                      <button
+                        type="button"
+                        className="sd-btn-ghost"
+                        disabled={connection !== "connected"}
+                        onClick={() => onRunScheduleNow(sc.id)}
+                      >
+                        试跑
+                      </button>
+                      <button
+                        type="button"
+                        className="sd-btn-danger-link"
+                        onClick={() => onDeleteSchedule(sc.id)}
                       >
                         删除
                       </button>

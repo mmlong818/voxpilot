@@ -133,6 +133,28 @@ class MSSBackend:
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         return downscale(img, max_edge)
 
+    def grab_region(
+        self,
+        display: DisplayGeometry,
+        left: int,
+        top: int,
+        width: int,
+        height: int,
+    ) -> Image.Image:
+        """Grab a native 1:1 full-DPI sub-region directly from the display (no full-screen downscale)."""
+        dx0 = int(display.x)
+        dy0 = int(display.y)
+        dx1 = dx0 + int(display.width_pt)
+        dy1 = dy0 + int(display.height_pt)
+        x0 = max(dx0, min(dx1 - 1, int(left)))
+        y0 = max(dy0, min(dy1 - 1, int(top)))
+        x1 = max(x0 + 1, min(dx1, int(left) + max(1, int(width))))
+        y1 = max(y0 + 1, min(dy1, int(top) + max(1, int(height))))
+        region = {"left": x0, "top": y0, "width": x1 - x0, "height": y1 - y0}
+        with self._mss() as sct:
+            shot = sct.grab(region)
+        return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
     errors = []

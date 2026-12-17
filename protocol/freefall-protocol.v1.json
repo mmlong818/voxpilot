@@ -38,9 +38,10 @@
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "routine.list", "routine.save", "routine.delete",
           "memory.get", "memory.refresh", "memory.forget", "demo.start", "demo.stop", "demo.cancel",
+          "schedule.list", "schedule.save", "schedule.toggle", "schedule.delete", "schedule.run_now",
           "session.created", "session.preferences.updated", "session.memory.reset", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "routines.updated", "memory.updated", "demo.state", "task.progress"
+          "live.state", "live.transcript", "live.activity", "ax.query", "routines.updated", "memory.updated", "demo.state", "task.progress", "schedules.updated"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -66,10 +67,13 @@
         {"if": {"properties": {"type": {"const": "routine.list"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "routine.save"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineSave"}}}},
         {"if": {"properties": {"type": {"const": "routine.delete"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineDelete"}}}},
-        {"if": {"properties": {"type": {"enum": ["memory.get", "memory.refresh", "demo.cancel"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"enum": ["memory.get", "memory.refresh", "demo.cancel", "schedule.list"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "memory.forget"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemoryForget"}}}},
         {"if": {"properties": {"type": {"const": "demo.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DemoStart"}}}},
         {"if": {"properties": {"type": {"const": "demo.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DemoStop"}}}},
+        {"if": {"properties": {"type": {"const": "schedule.save"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ScheduleSave"}}}},
+        {"if": {"properties": {"type": {"const": "schedule.toggle"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ScheduleToggle"}}}},
+        {"if": {"properties": {"type": {"enum": ["schedule.delete", "schedule.run_now"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ScheduleId"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "session.preferences.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionPreferencesUpdated"}}}},
         {"if": {"properties": {"type": {"const": "session.memory.reset"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionMemoryReset"}}}},
@@ -89,7 +93,8 @@
         {"if": {"properties": {"type": {"const": "routines.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/RoutinesUpdated"}}}},
         {"if": {"properties": {"type": {"const": "memory.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/MemoryUpdated"}}}},
         {"if": {"properties": {"type": {"const": "demo.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/DemoState"}}}},
-        {"if": {"properties": {"type": {"const": "task.progress"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskProgress"}}}}
+        {"if": {"properties": {"type": {"const": "task.progress"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskProgress"}}}},
+        {"if": {"properties": {"type": {"const": "schedules.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SchedulesUpdated"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -97,7 +102,7 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop", "session.reset_memory", "routine.list", "memory.get", "memory.refresh", "demo.cancel"], "x-direction": "client-to-brain",
+      "x-events": ["input.audio.end", "live.stop", "session.reset_memory", "routine.list", "memory.get", "memory.refresh", "demo.cancel", "schedule.list"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -441,6 +446,70 @@
         "strategy": {"type": "string"}
       },
       "examples": [{"step": 2, "max_steps": 12, "summary": "第 2 步：检查结果并继续执行…", "status": "running"}]
+    },
+    "ScheduleSave": {
+      "x-events": ["schedule.save"], "x-direction": "client-to-brain",
+      "type": "object", "required": ["command", "kind"], "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "maxLength": 32},
+        "name": {"type": "string", "maxLength": 60},
+        "command": {"type": "string", "minLength": 1, "maxLength": 400},
+        "kind": {"enum": ["daily", "interval", "weekly", "once"]},
+        "time_hhmm": {"type": "string", "maxLength": 8},
+        "interval_min": {"type": "integer", "minimum": 15, "maximum": 10080},
+        "weekday": {"type": "integer", "minimum": 0, "maximum": 6},
+        "delay_min": {"type": "integer", "minimum": 0, "maximum": 10080},
+        "enabled": {"type": "boolean"}
+      },
+      "examples": [{"name": "每日查额度", "command": "打开网页查看当前剩余额度并告诉我", "kind": "daily", "time_hhmm": "09:00"}]
+    },
+    "ScheduleToggle": {
+      "x-events": ["schedule.toggle"], "x-direction": "client-to-brain",
+      "type": "object", "required": ["id"], "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 32},
+        "enabled": {"type": "boolean"}
+      },
+      "examples": [{"id": "sch_abc123", "enabled": false}]
+    },
+    "ScheduleId": {
+      "x-events": ["schedule.delete", "schedule.run_now"], "x-direction": "client-to-brain",
+      "type": "object", "required": ["id"], "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 32}
+      },
+      "examples": [{"id": "sch_abc123"}]
+    },
+    "SchedulesUpdated": {
+      "x-events": ["schedules.updated"], "x-direction": "brain-to-client",
+      "type": "object", "required": ["schedules"], "additionalProperties": false,
+      "properties": {
+        "schedules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "command", "kind", "enabled"],
+            "properties": {
+              "id": {"type": "string"},
+              "name": {"type": "string"},
+              "command": {"type": "string"},
+              "kind": {"enum": ["daily", "interval", "weekly", "once"]},
+              "time_hhmm": {"type": "string"},
+              "interval_min": {"type": "integer"},
+              "weekday": {"type": "integer"},
+              "enabled": {"type": "boolean"},
+              "next_run_at": {"type": "number"},
+              "last_run_at": {"type": "number"},
+              "last_status": {"type": "string"},
+              "last_note": {"type": "string"},
+              "run_count": {"type": "integer"},
+              "schedule_label": {"type": "string"},
+              "next_run_text": {"type": "string"}
+            }
+          }
+        }
+      },
+      "examples": [{"schedules": []}]
     },
     "SessionMemoryReset": {
       "x-events": ["session.memory.reset"], "x-direction": "brain-to-client",

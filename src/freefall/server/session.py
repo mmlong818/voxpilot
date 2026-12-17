@@ -125,6 +125,8 @@ class Session:
         self._takeover_notified_at = 0.0
         self.input_revision = 0
         self._active_input_revision = 0
+        self._scheduler_task = None
+        self._active_schedule_id = None
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
@@ -340,6 +342,8 @@ class Session:
                 self._start_host_capture()
             if self.input_monitor is None and sys.platform == "win32":
                 self._start_host_monitor()
+            if self._scheduler_task is None:
+                self._scheduler_task = asyncio.create_task(self._scheduler_loop())
         await self.emit(
             "session.created",
             session=self.id,
@@ -400,6 +404,69 @@ class Session:
         except Exception as exc:
             self.last_error = f"host capture unavailable: {type(exc).__name__}: {exc}"[:300]
 
+    def _grab_host_region(self, frame, box: tuple[int, int, int, int]):
+        """Grab a native 1:1 full-DPI sub-region for `inspect` while enforcing privacy masks."""
+        if not self.capture or frame is None or getattr(frame, "display", None) is None:
+            return None
+        backend = getattr(self.capture, "backend", None)
+        grab_region = getattr(backend, "grab_region", None)
+        if grab_region is None:
+            return None
+        from ..act.mapping import Mapping
+        from ..privacy import mask_image_rects
+
+        display = frame.display
+        mapping = Mapping.for_frame(frame)
+        gx0, gy0 = mapping.to_global(box[0], box[1])
+        gx1, gy1 = mapping.to_global(box[2], box[3])
+        left = int(math.floor(gx0))
+        top = int(math.floor(gy0))
+        width = max(1, int(math.ceil(gx1 - left)))
+        height = max(1, int(math.ceil(gy1 - top)))
+        img = grab_region(display, left, top, width, height)
+        if img is None:
+            return None
+        dx0 = int(display.x)
+        dy0 = int(display.y)
+        dx1 = dx0 + int(display.width_pt)
+        dy1 = dy0 + int(display.height_pt)
+        clamped_x0 = max(dx0, min(dx1 - 1, left))
+        clamped_y0 = max(dy0, min(dy1 - 1, top))
+        clamped_x1 = max(clamped_x0 + 1, min(dx1, left + width))
+        clamped_y1 = max(clamped_y0 + 1, min(dy1, top + height))
+        span_w = max(1, clamped_x1 - clamped_x0)
+        span_h = max(1, clamped_y1 - clamped_y0)
+
+        mask_provider = getattr(self.capture, "mask_provider", None) or self._host_mask_provider
+        if mask_provider is not None:
+            class _Dims:
+                def __init__(self, w: int, h: int) -> None:
+                    self.width = w
+                    self.height = h
+
+            dw = max(1, int(display.width_pt))
+            dh = max(1, int(display.height_pt))
+            try:
+                full_rects = mask_provider(_Dims(dw, dh), display) or []
+            except Exception:
+                full_rects = []
+            if full_rects:
+                sx = img.width / span_w
+                sy = img.height / span_h
+                rel_x0 = clamped_x0 - dx0
+                rel_y0 = clamped_y0 - dy0
+                local_rects = []
+                for rx, ry, rw, rh in full_rects:
+                    lx = int(round((rx - rel_x0) * sx))
+                    ly = int(round((ry - rel_y0) * sy))
+                    lw = int(round(rw * sx))
+                    lh = int(round(rh * sy))
+                    if lx + lw > 0 and ly + lh > 0 and lx < img.width and ly < img.height:
+                        local_rects.append((lx, ly, lw, lh))
+                if local_rects:
+                    img = mask_image_rects(img, local_rects)
+        return img
+
     def _ensure_recorder(self):
         if self.recorder is not None:
             return self.recorder
@@ -409,7 +476,7 @@ class Session:
             frame = self.ring.newest()
             if frame is not None and frame.display is not None:
                 try:
-                    from ..capture.displays import Mapping
+                    from ..act.mapping import Mapping
 
                     pt = Mapping.for_frame(frame).to_shot(gx, gy)
                     if pt is not None:
@@ -790,6 +857,33 @@ class Session:
                 st = rec.cancel()
                 await self.emit("demo.state", **st)
                 await self.emit("say", text="已取消本次示范录制。")
+            case "schedule.list":
+                await self.publish_schedules()
+            case "schedule.save":
+                from ..scheduler import ScheduleStore
+
+                ScheduleStore.in_data_dir(self.cfg.data_dir).save(d)
+                await self.publish_schedules()
+            case "schedule.toggle":
+                from ..scheduler import ScheduleStore
+
+                ScheduleStore.in_data_dir(self.cfg.data_dir).toggle(
+                    str(d.get("id") or ""),
+                    enabled=d.get("enabled") if "enabled" in d else None,
+                )
+                await self.publish_schedules()
+            case "schedule.delete":
+                from ..scheduler import ScheduleStore
+
+                ScheduleStore.in_data_dir(self.cfg.data_dir).delete(str(d.get("id") or ""))
+                await self.publish_schedules()
+            case "schedule.run_now":
+                from ..scheduler import ScheduleStore
+
+                job = ScheduleStore.in_data_dir(self.cfg.data_dir).get(str(d.get("id") or ""))
+                if job is None:
+                    raise ValueError("未找到该定时任务")
+                await self._run_scheduled_job(job, manual=True)
             case _:
                 raise ValueError("unknown event")
 
@@ -820,6 +914,80 @@ class Session:
             can_save_last=bool(self.last_task_steps and self.last_task_steps[1]),
             last_title=self.last_task_steps[0] if self.last_task_steps else "",
         )
+
+    async def publish_schedules(self):
+        from ..scheduler import ScheduleStore
+
+        items = ScheduleStore.in_data_dir(self.cfg.data_dir).list()
+        await self.emit("schedules.updated", schedules=items)
+
+    async def _finish_active_schedule(self, *, ok: bool, note: str = "") -> None:
+        sid = self._active_schedule_id
+        if not sid:
+            return
+        self._active_schedule_id = None
+        try:
+            from ..scheduler import ScheduleStore
+
+            ScheduleStore.in_data_dir(self.cfg.data_dir).mark_finished(
+                sid,
+                "ok" if ok else "error",
+                note or ("已完成" if ok else "未完成"),
+            )
+            await self.publish_schedules()
+        except Exception:
+            pass
+
+    async def _run_scheduled_job(self, job, *, manual: bool = False) -> None:
+        from ..scheduler import ScheduleStore
+
+        if self.stopping or (self.job and not self.job.done()):
+            if manual:
+                raise ValueError("当前有任务正在执行，请先等待完成或停止后再试跑定时任务")
+            return
+        if self.recorder and self.recorder.active:
+            if manual:
+                raise ValueError("当前正在录制示范操作，请先结束录制后再运行定时任务")
+            return
+        store = ScheduleStore.in_data_dir(self.cfg.data_dir)
+        store.mark_started(job.id, manual=manual)
+        self._active_schedule_id = job.id
+        await self.publish_schedules()
+        await self.emit("say", text=f"⏰ 定时任务「{job.name}」开始执行：{job.command[:80]}")
+        try:
+            started = await self.start(job.command)
+        except Exception as exc:
+            self._active_schedule_id = None
+            err = str(exc).strip()[:140] or type(exc).__name__
+            store.mark_finished(job.id, "error", err)
+            await self.publish_schedules()
+            if manual:
+                raise
+            await self.emit("say", text=f"⏰ 定时任务「{job.name}」未能启动：{err}")
+            return
+        if started is None:
+            await self._finish_active_schedule(ok=True, note="已执行完成")
+
+    async def _scheduler_loop(self) -> None:
+        from ..scheduler import ScheduleStore
+
+        while True:
+            await asyncio.sleep(15.0)
+            if not self.host_exec:
+                continue
+            if self.stopping or (self.job and not self.job.done()):
+                continue
+            if self.recorder and self.recorder.active:
+                continue
+            try:
+                due = ScheduleStore.in_data_dir(self.cfg.data_dir).due_jobs()
+            except Exception:
+                continue
+            if due:
+                try:
+                    await self._run_scheduled_job(due[0], manual=False)
+                except Exception:
+                    pass
 
     def describe(self, t):
         if t is None:
@@ -894,6 +1062,7 @@ class Session:
             elements=use_elements,
             telemetry=self.telemetry,
             on_progress=_emit_task_progress if planning else None,
+            region_grabber=self._grab_host_region if (self.host_exec or self.local) else None,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
@@ -1235,6 +1404,7 @@ class Session:
             await self.emit("error", code="task", message=msg)
         self.tasks.done(t.id)
         self.current = None
+        await self._finish_active_schedule(ok=t.id not in self.stopped, note="已完成" if t.id not in self.stopped else "未完成或被中断")
         await self.emit("task.progress", step=0, max_steps=1, summary="", status="done")
         await self.publish_tasks()
         await self.label("Listening")
@@ -1275,6 +1445,7 @@ class Session:
             await self.emit("error", code="routine", message=f"快捷剧本执行异常：{type(exc).__name__}"[:200])
         self.tasks.done(t.id)
         self.current = None
+        await self._finish_active_schedule(ok=t.id not in self.stopped, note="快捷剧本已完成" if t.id not in self.stopped else "快捷剧本未完整执行")
         await self.publish_tasks()
         await self.label("Listening")
 
@@ -1344,6 +1515,7 @@ class Session:
             await self.emit("error", code="task", message="Task failed")
         self.tasks.done(t.id)
         self.current = None
+        await self._finish_active_schedule(ok=t.id not in self.stopped, note="已执行" if t.id not in self.stopped else "执行失败")
         await self.publish_tasks()
         await self.label("Listening")
 
@@ -1526,6 +1698,8 @@ class Session:
             self.stopped.add(self.current)
             self.tasks.done(self.current)
             self.current = None
+        if self._active_schedule_id:
+            await self._finish_active_schedule(ok=False, note="已被手动暂停或停止")
         self.stopping = False
         if notify:
             await self.label("Paused")
@@ -1533,6 +1707,10 @@ class Session:
 
     async def close(self):
         async with AsyncExitStack() as cleanup:
+            if self._scheduler_task and not self._scheduler_task.done():
+                self._scheduler_task.cancel()
+                await asyncio.gather(self._scheduler_task, return_exceptions=True)
+                self._scheduler_task = None
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
             cleanup.callback(self.tasks.close)

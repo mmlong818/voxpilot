@@ -8,6 +8,7 @@ import type {
   MemorySnapshot,
   RoutineItem,
   SafetyOutcome,
+  ScheduledJobItem,
   SessionMode,
   SessionPreferences,
   TaskProgressData,
@@ -45,6 +46,7 @@ export interface SessionState {
   timeline: TimelineEntry[];
   tasks: TaskUpdatedData[];
   routines: RoutineItem[];
+  schedules: ScheduledJobItem[];
   canSaveLastRoutine: boolean;
   lastRoutineTitle: string;
   memorySnapshot: MemorySnapshot | null;
@@ -102,6 +104,7 @@ export function createInitialState(
     timeline: initialTimeline.slice(-MAX_TIMELINE),
     tasks: [],
     routines: [],
+    schedules: [],
     canSaveLastRoutine: false,
     lastRoutineTitle: "",
     memorySnapshot: null,
@@ -442,6 +445,12 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
           return {
             ...state,
             taskProgress: ev.data.status === "done" ? null : ev.data,
+          };
+
+        case "schedules.updated":
+          return {
+            ...state,
+            schedules: Array.isArray(ev.data.schedules) ? ev.data.schedules : [],
           };
 
         case "error":

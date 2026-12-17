@@ -270,6 +270,42 @@ export interface TaskProgressData {
   strategy?: string;
 }
 
+export type ScheduleKind = "daily" | "interval" | "weekly" | "once";
+
+export interface ScheduledJobItem {
+  id: string;
+  name: string;
+  command: string;
+  kind: ScheduleKind;
+  time_hhmm: string;
+  interval_min: number;
+  weekday: number;
+  enabled: boolean;
+  next_run_at: number;
+  last_run_at: number;
+  last_status: string;
+  last_note: string;
+  run_count: number;
+  schedule_label?: string;
+  next_run_text?: string;
+}
+
+export interface ScheduleSaveData {
+  id?: string;
+  name?: string;
+  command: string;
+  kind: ScheduleKind;
+  time_hhmm?: string;
+  interval_min?: number;
+  weekday?: number;
+  delay_min?: number;
+  enabled?: boolean;
+}
+
+export interface SchedulesUpdatedData {
+  schedules: ScheduledJobItem[];
+}
+
 export type ClientEvent =
   | { type: "session.create"; data: SessionCreateData }
   | { type: "session.preferences"; data: Partial<SessionPreferences> }
@@ -294,7 +330,12 @@ export type ClientEvent =
   | { type: "memory.forget"; data: { app?: string; all?: boolean } }
   | { type: "demo.start"; data: { name?: string } }
   | { type: "demo.stop"; data: { name?: string; save_routine?: boolean } }
-  | { type: "demo.cancel"; data: Record<string, never> };
+  | { type: "demo.cancel"; data: Record<string, never> }
+  | { type: "schedule.list"; data: Record<string, never> }
+  | { type: "schedule.save"; data: ScheduleSaveData }
+  | { type: "schedule.toggle"; data: { id: string; enabled?: boolean } }
+  | { type: "schedule.delete"; data: { id: string } }
+  | { type: "schedule.run_now"; data: { id: string } };
 
 export interface BrainEnvelope<TType extends string = string, TData = Record<string, unknown>> {
   type: TType;
@@ -326,6 +367,7 @@ export type BrainEvent =
   | BrainEnvelope<"routines.updated", RoutinesUpdatedData>
   | BrainEnvelope<"memory.updated", MemorySnapshot>
   | BrainEnvelope<"demo.state", DemoStateData>
-  | BrainEnvelope<"task.progress", TaskProgressData>;
+  | BrainEnvelope<"task.progress", TaskProgressData>
+  | BrainEnvelope<"schedules.updated", SchedulesUpdatedData>;
 
 export const DEFAULT_BRAIN_URL = "ws://127.0.0.1:8765/v1/session";

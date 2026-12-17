@@ -158,6 +158,7 @@ class Brain:
         pointer=None,
         elements=None,
         on_progress: Callable[[dict], object] | None = None,
+        region_grabber: Callable[[Frame, tuple[int, int, int, int]], object] | None = None,
     ):
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -181,6 +182,7 @@ class Brain:
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.on_progress = on_progress
+        self.region_grabber = region_grabber
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
@@ -535,25 +537,72 @@ class Brain:
             self.feedback.append(f"task #{cmd.args['id']} {'done' if ok else 'not found'}")
 
     def _inspect(self, cmd: Command, frame: Frame) -> None:
-        """Crop the region from the newest frame for the next turn, plus AX info."""
+        """Grab a crisp close-up of the region for the next turn (native-DPI lossless PNG when available)."""
         from io import BytesIO
 
         from PIL import Image
 
+        from ..capture.gate import downscale, encode_png
+
         a = cmd.args
         try:
-            img = Image.open(BytesIO(frame.jpeg))
-            box = (max(0, a["x"]), max(0, a["y"]), min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"]))
-            crop = img.crop(box)
-            scale = min(4.0, 640 / max(crop.width, crop.height, 1))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
-            buf = BytesIO()
-            crop.convert("RGB").save(buf, "JPEG", quality=80)
+            # Pad tiny crops symmetrically around their center so surrounding labels/digits are never clipped.
+            x0 = max(0, int(a["x"]))
+            y0 = max(0, int(a["y"]))
+            w = max(1, int(a["w"]))
+            h = max(1, int(a["h"]))
+            min_w = min(frame.width, 240)
+            min_h = min(frame.height, 140)
+            if w < min_w:
+                cx = x0 + w // 2
+                x0 = max(0, min(frame.width - min_w, cx - min_w // 2))
+                w = min_w
+            if h < min_h:
+                cy = y0 + h // 2
+                y0 = max(0, min(frame.height - min_h, cy - min_h // 2))
+                h = min_h
+            box = (x0, y0, min(frame.width, x0 + w), min(frame.height, y0 + h))
+
+            native_used = False
+            crop: Image.Image | None = None
+            if self.region_grabber is not None:
+                try:
+                    grabbed = self.region_grabber(frame, box)
+                    if isinstance(grabbed, Image.Image) and grabbed.width > 0 and grabbed.height > 0:
+                        crop = grabbed
+                        native_used = True
+                except Exception:
+                    crop = None
+
+            if crop is None:
+                img = Image.open(BytesIO(frame.jpeg))
+                crop = img.crop(box)
+
+            # Cap huge crops at 960px; gently LANCZOS-upscale tiny crops up to 2x (max 760px) for legibility.
+            long_edge = max(crop.width, crop.height, 1)
+            if long_edge > 960:
+                crop = downscale(crop, 960)
+            elif long_edge < 420:
+                scale = min(2.2, 760 / long_edge)
+                crop = crop.resize(
+                    (max(1, round(crop.width * scale)), max(1, round(crop.height * scale))),
+                    Image.Resampling.LANCZOS,
+                )
+
+            png_bytes = encode_png(crop)
             self.extra_images.append(
-                Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
+                Frame(
+                    jpeg=png_bytes,
+                    width=crop.width,
+                    height=crop.height,
+                    t=frame.t,
+                    label=f"inspect {box}",
+                )
             )
-            self.feedback.append(f"inspect {box}: zoomed image attached (second image)")
+            mode_note = "native full-DPI lossless PNG" if native_used else "lossless PNG zoom"
+            self.feedback.append(
+                f"inspect {box}: crisp {crop.width}x{crop.height} {mode_note} attached (second image)"
+            )
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
         if self.ax_chain and frame.display is not None:

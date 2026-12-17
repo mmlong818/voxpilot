@@ -183,7 +183,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.19",
+    appVersion: "0.3.20",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -559,6 +559,7 @@ export const App: React.FC = () => {
     if (event.type === "session.created") {
       clientRef.current?.listRoutines();
       clientRef.current?.getMemory();
+      clientRef.current?.listSchedules();
     }
     if (event.type === "computer.commands" && prefsRef.current.mode === "dry-run") {
       clientRef.current?.ackCommands(
@@ -1081,6 +1082,7 @@ export const App: React.FC = () => {
                 timeline={state.timeline}
                 tasks={state.tasks}
                 routines={state.routines}
+                schedules={state.schedules}
                 canSaveLastRoutine={state.canSaveLastRoutine}
                 lastRoutineTitle={state.lastRoutineTitle}
                 memorySnapshot={state.memorySnapshot}
@@ -1098,6 +1100,19 @@ export const App: React.FC = () => {
                 }}
                 onDeleteRoutine={(name) => {
                   clientRef.current?.deleteRoutine(name);
+                }}
+                onSaveSchedule={(payload) => {
+                  clientRef.current?.saveSchedule(payload);
+                }}
+                onToggleSchedule={(id, enabled) => {
+                  clientRef.current?.toggleSchedule(id, enabled);
+                }}
+                onDeleteSchedule={(id) => {
+                  clientRef.current?.deleteSchedule(id);
+                }}
+                onRunScheduleNow={(id) => {
+                  clientRef.current?.runScheduleNow(id);
+                  setSettingsOpen(false);
                 }}
                 onRefreshMemory={() => {
                   clientRef.current?.refreshMemory();
