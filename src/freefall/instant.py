@@ -66,15 +66,23 @@ _ZH_NUMS: dict[str, int] = {
     "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
 }
 _ZH_CONTEXT_PREFIX = re.compile(
-    r"^(?:(?:在|把|将)?(?:当前|这个|该)?(?:网站|网页|页面|浏览器|窗口|文档|这里|里面)(?:里|内|中|上)?\s*)+"
+    r"^(?:(?:在|把|将)?(?:当前|这个|该)?(?:网站|网页|页面|浏览器|窗口|文档|pdf|文件|这里|里面)(?:里|内|中|上)?\s*)+",
+    re.I,
 )
+# Explicit page-turning ("向下翻页", "往下翻两页", "向上翻页", "翻下一页", "下一屏") -> PageDown / PageUp.
+_ZH_PAGE_TURN = re.compile(
+    r"^(?:向|往)?(上|下)(?:翻|切|跳)(?:到)?(?:(\d{1,2}|[一二两三四五六七八九十])\s*)?(?:页|屏)$"
+    r"|^(?:翻|切|跳)(?:到)?(上|下)(?:一)?(?:页|屏)$"
+    r"|^(?:翻)(?:动)?(\d{1,2}|[一二两三四五六七八九十])\s*(?:页|屏)$"
+)
+# Smooth mouse-wheel scrolling ("向下滚动", "向下翻", "往下滚3格", "向下滑一点") -> wheel scroll (never full-page jump!).
 _ZH_SCROLL = re.compile(
-    r"^(?:向|往)(上|下|左|右)(?:滚动|滚|滑动|滑|翻页|翻|拉|移动)?"
+    r"^(?:向|往)(上|下|左|右)(?:滚动|滚|滑动|滑|翻|拉|移动)?"
     r"(?:\s*(一点点|一点儿|一点|一下|稍微|轻轻|少一点|很多|大幅|大一点|多一点)"
-    r"|\s*(\d{1,3}|[一二两三四五六七八九十])(?:\s*(?:次|下|行|格|屏|页))?)?$"
-    r"|^(上|下|左|右)(?:滑|翻|滚|拉)(?:动|页)?"
+    r"|\s*(\d{1,3}|[一二两三四五六七八九十])(?:\s*(?:次|下|行|格))?)?$"
+    r"|^(上|下|左|右)(?:滑|翻|滚|拉)(?:动)?"
     r"(?:\s*(一点点|一点儿|一点|一下|稍微|轻轻|少一点|很多|大幅|大一点|多一点)"
-    r"|\s*(\d{1,3}|[一二两三四五六七八九十])(?:\s*(?:次|下|行|格|屏|页))?)?$"
+    r"|\s*(\d{1,3}|[一二两三四五六七八九十])(?:\s*(?:次|下|行|格))?)?$"
 )
 _ZH_TAB = re.compile(r"^(?:切(?:换)?到?)?(?:(下|后)|(上|前))一个标签(?:页)?$")
 _ZH_NEW_TAB = re.compile(r"^(?:新建|打开一个新|开一个新|新开)标签(?:页)?$")
@@ -304,7 +312,24 @@ def _match_zh(s: str, *, last_scroll: tuple[float, int, int] | None, now: float 
             return Intent("multi", lines=(f"type {quote(body)}", "press return"))
         return Intent("type", text=body)
 
-    # 3. Scroll ("向下滚动", "在网站内向下翻", "往下滚5次", "上滑一点", "往左滑", ...)
+    # 3a. Explicit page-turning ("向下翻页", "往下翻2页", "向上翻页", "翻下一页") -> PageDown / PageUp.
+    for cand in (s, s_ctx):
+        m = _ZH_PAGE_TURN.match(cand)
+        if m:
+            direction = m.group(1) or m.group(3) or "下"
+            count_tok = m.group(2) or m.group(4)
+            pages = 1
+            if count_tok:
+                parsed_p = _parse_zh_num(count_tok)
+                if parsed_p is None or not 1 <= parsed_p <= 10:
+                    return None
+                pages = parsed_p
+            key = "pagedown" if direction == "下" else "pageup"
+            if pages == 1:
+                return Intent("press", keys=(key,))
+            return Intent("multi", lines=tuple(f"press {key}" for _ in range(pages)))
+
+    # 3b. Smooth mouse-wheel scrolling ("向下滚动", "向下翻", "往下滚5次", "上滑一点", "往左滑", ...)
     for cand in (s, s_ctx):
         m = _ZH_SCROLL.match(cand)
         if m:
@@ -485,7 +510,10 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         "new tab": (mod, "t"),
         "close tab": (mod, "w"),
         "page down": ("pagedown",),
+        "next page": ("pagedown",),
         "page up": ("pageup",),
+        "previous page": ("pageup",),
+        "prev page": ("pageup",),
     }
     if low in en_shortcuts:
         return Intent("press", keys=en_shortcuts[low])

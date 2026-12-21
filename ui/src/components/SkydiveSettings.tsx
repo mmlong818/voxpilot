@@ -496,10 +496,14 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             </div>
           </div>
 
-          {/* Memory & Privacy Tips + Footer Actions */}
+          {/* Memory & Voice Rules Tips + Footer Actions */}
           <div className="sd-guide-tip">
-            <strong>越用越懂你的记忆系统：</strong>
-            VoxPilot 会自动记住本机软件、磁盘与常用目录（随时可点「刷新电脑目录」或直接说「刷新电脑记忆」更新）；每次操作陌生软件时的按键发现、有效做法与踩坑教训也会自动沉淀，下次再用直接调取；密码框与打字正文绝不落盘。
+            <strong>常用口令规则（PDF / 文档 / 网页通用）：</strong>
+            「<strong>向下滚动 / 向下翻</strong>」= 鼠标滚轮平滑滚动（绝不跳页；说「向下滚一格 / 滚一点」精确滚 1 格）；「<strong>向下翻页 / 下一页</strong>」= 整页翻（PageDown）；「<strong>关闭 / 退出</strong>」= 秒关当前窗口，「<strong>彻底退出 XX / 把右下角的 XX 关掉</strong>」= 清理后台与托盘驻留。
+          </div>
+          <div className="sd-guide-tip">
+            <strong>越用越懂你的双系统记忆：</strong>
+            系统 1 闲时每 3.5 小时自动巡检本机软件、磁盘与备用收藏夹变化；系统 2 自动记住你的常用软件、口语别名与操作经验，优先找本机软件再查网页；密码框与打字正文绝不落盘。
           </div>
 
           <div className="sd-row sd-row-divider">

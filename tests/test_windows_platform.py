@@ -203,7 +203,7 @@ def test_win32_sendinput_backend_full_event_coverage(monkeypatch):
     # Right click & scroll clamping
     be.post(OSEvent("mouse_down", 0, 540, button="right"))
     assert sent_batches[-1][-1].mi.dwFlags == win32.MOUSEEVENTF_RIGHTDOWN
-    be.post(OSEvent("scroll", 0, 540, dx=1, dy=-400))  # dy clamped to MIN_WHEEL_DATA
+    be.post(OSEvent("scroll", 0, 540, dx=3, dy=-1000))  # 3 lines = 1 notch (120); dy=-1000 clamped to MIN_WHEEL_DATA
     wheels = [i for i in sent_batches[-1] if i.mi.dwFlags in {win32.MOUSEEVENTF_WHEEL, win32.MOUSEEVENTF_HWHEEL}]
     assert _signed32(wheels[0].mi.mouseData) == win32.MIN_WHEEL_DATA
     assert _signed32(wheels[1].mi.mouseData) == -120

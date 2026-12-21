@@ -36,6 +36,11 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 
 WHEEL_DELTA = 120
+# On Windows, 1 physical mouse wheel notch (WHEEL_DELTA = 120) already scrolls 3 system lines (~120 px).
+# `events.py` passes `e.dy` in line units (SCROLL_PX_PER_LINE = 40, so 1 notch = 3 lines).
+# Multiply lines by 40 (WHEEL_DELTA // 3) so 3 lines == 120 == 1 real mouse wheel notch,
+# eliminating the 3x overshoot that previously jumped an entire PDF page on a single scroll!
+WIN_WHEEL_DELTA_PER_LINE = WHEEL_DELTA // 3  # 40
 MAX_WHEEL_DATA = 32767
 MIN_WHEEL_DATA = -32768
 
@@ -100,7 +105,7 @@ def _key_input(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
 
 
 def _clamp_wheel(delta_lines: int) -> int:
-    raw = int(delta_lines) * WHEEL_DELTA
+    raw = int(delta_lines) * WIN_WHEEL_DELTA_PER_LINE
     return max(MIN_WHEEL_DATA, min(MAX_WHEEL_DATA, raw))
 
 

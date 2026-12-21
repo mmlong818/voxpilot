@@ -42,7 +42,9 @@ Tools:
     press {"ctrl" if sys.platform == "win32" else "cmd"}+a (select all)   press {"ctrl" if sys.platform == "win32" else "cmd"}+c / +v   press pagedown / pageup
     open "AppName"     close "tab" / "window" / "AppName"     quit "AppName"     wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); VoxPilot locates it. A ref from find (@t1) also works. Never write pixel coordinates for clicks.
-  For scrolling a webpage or document, ALWAYS prefer `scroll down` / `scroll up` (or `scroll down 5` / `press pagedown`) directly — it works reliably on any page without needing a named UI element.
+  SCROLL vs PAGE-TURN RULE (STRICT — applies to PDFs, docs, and webpages):
+    - 滚动（向下滚动 / 往下滚 / 向下翻 / 向下滑 / scroll down — WITHOUT '页'/'page'）-> ALWAYS use mouse wheel `scroll down` / `scroll up` (3 wheel clicks ≈ 1/3 screen, never skips the bottom half of a PDF page!), or `scroll down 1` / `scroll up 1` for 滚一格 / 滚一点. NEVER emit `press pagedown` / `press pageup` unless the user explicitly says 翻页 / 下一页 / 上一页 / page down / page up!
+    - 翻页（向下翻页 / 往下翻页 / 下一页 / 向上翻页 / 上一页 / page down / page up）-> use `press pagedown` / `press pageup` to jump a full page.
   To go to a website in a browser: either call `act(["press {"ctrl" if sys.platform == "win32" else "cmd"}+l", "type \"bilibili.com\"", "press enter"])` or `act(["open \"https://bilibili.com\""])` directly — faster and more reliable than clicking the address bar.
   APP-LIST-FIRST RULE: When the user asks to open an app or service (e.g. 浏览器, 邮箱/邮件, 音乐, 微信, 网龙99U, 计算器), ALWAYS check User Habit Memory and the Local Installed Apps list below FIRST and call `act(["open \"AppName\""])` directly (`open` supports Chinese numeral & fuzzy matching — try `open "<app name>"` first even if speech transcribed numbers in Chinese characters!). Only open the user's single Default Browser for a website/bookmark if no matching local app exists. NEVER launch two different browsers (never open Chrome and Edge together).
   INSTANT CLOSE / TRAY QUIT RULE: Never waste time clicking tiny 'X' buttons or hunting bottom-right tray icons!

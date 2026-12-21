@@ -2,6 +2,13 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.29] — 2026-12-21 (Clear Scroll vs Page-Turn Rule + Fix 3× Windows Mouse Wheel Overshoot on PDFs & Docs)
+- **Fixed 3× Windows Mouse Wheel Overshoot (`act/win32.py`)**: On Windows, `WHEEL_DELTA = 120` is already 1 full physical mouse-wheel notch (= 3 lines of scroll), whereas `events.py` passes line units (`3 lines = 120px = 1 notch`). Previously `win32.py` multiplied lines by `120`, causing a single `"向下滚动"` / `"向下翻"` (`9 lines = 3 notches`) to send **9 full wheel clicks (`-1080`)** — jumping straight past the second half of PDF page 1! Fixed `WIN_WHEEL_DELTA_PER_LINE = 40` (`WHEEL_DELTA // 3`) so `1 notch (120px)` emits **exactly `-120`** (1 real mouse-wheel notch) and `3 notches (360px)` emits **exactly `-360`** (~1/3–1/2 page, never skipping content).
+- **Clear Universal Rule: 「翻页」vs「滚动」 (`instant.py`, `live/agent.py`, `brain/prompt.py`, `ui/src/components/SkydiveSettings.tsx`)**:
+  - **翻页（带“页/屏”字）**: `向下翻页` / `往下翻页` / `下一页` / `向下翻2页` / `向上翻页` / `上一页` / `next page` / `page down` → **`press pagedown` / `press pageup`** (exact full-page turn).
+  - **滚动（不带“页”字）**: `向下滚动` / `向下翻` / `往下滑` / `在PDF里向下翻` → **smooth mouse-wheel scroll** (3 wheel clicks ≈ 1/3 screen, never skips the bottom half of page 1); `向下滚一格` / `向下滚一点` / `向下滚1次` → **exact 1 physical mouse-wheel click (`120`)**; `再来一次` / `再一点点` within 15s for fine tuning.
+  - Updated BOTH `LIVE_PROMPT` and Planner Windows prompt to forbid using `press pagedown` for wheel scrolling, and added a concise quick-reference tip in Settings → Quick Guide.
+
 ## [v0.3.28] — 2026-12-21 (Reliable App-First Launch + Instant Window/Page Close & Bottom-Right Tray App Quit)
 - **Fixed App Launch Errors & Stale Upgrade Cache (`app_catalog.py`, `fuzzy_match.py`, `act/executor.py`, `server/session.py`)**:
   - **Schema-Upgrade Auto-Rescan (`CATALOG_SCHEMA_VERSION = 3`)**: Upgrading from older `app-catalog.json` caches (e.g. `v0.3.26` without Uninstall Registry entries) now immediately triggers a fresh full scan instead of waiting 3.5 hours, and cache misses in `_open_windows_app` / `_can_open_locally` trigger a one-time live rescan plus running-window focus fallback.
