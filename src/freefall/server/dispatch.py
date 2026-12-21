@@ -362,6 +362,13 @@ class WireSink(Executor):
                         notice = f"软沙箱已拦截：当前仅允许操作「{caged}」，已阻止打开「{open_target}」。"
                         await s.emit("say", text=notice)
                         return ExecResult(cmd, error=f"app_cage_blocked: open {open_target!r} outside {caged!r}")
+                elif cmd.verb == "close":
+                    close_target = str(cmd.args.get("text") or "").strip()
+                    if close_target.lower() not in {"", "tab", "page", "window", "current", "页面", "网页", "标签", "标签页", "窗口", "当前", "当前窗口", "当前软件"}:
+                        if not app_matches_cage(caged, close_target):
+                            notice = f"软沙箱已拦截：当前仅允许操作「{caged}」，已阻止关闭「{close_target}」。"
+                            await s.emit("say", text=notice)
+                            return ExecResult(cmd, error=f"app_cage_blocked: close {close_target!r} outside {caged!r}")
                 else:
                     active_app = None
                     if sys.platform == "win32":
@@ -380,7 +387,7 @@ class WireSink(Executor):
 
             # NOCA Control #2 (Observation-Bound Preflight): verify the foreground window
             # identity (and geometry for coordinate-targeted clicks/drags) still match the observed frame.
-            if self.live and cmd.verb in MUTATING and cmd.verb != "open":
+            if self.live and cmd.verb in MUTATING and cmd.verb not in {"open", "close"}:
                 expected_fg = frame.meta.get("fg_window") if frame is not None else None
                 drift = window_drifted(
                     expected_fg,
@@ -446,7 +453,7 @@ class WireSink(Executor):
                     or getattr(s, "input_revision", 0) != getattr(s, "_active_input_revision", 0)
                 ):
                     return ExecResult(cmd, error="user_took_control: 用户已接管输入，在途动作已拦截")
-                if cmd.verb in MUTATING and cmd.verb != "open":
+                if cmd.verb in MUTATING and cmd.verb not in {"open", "close"}:
                     expected_fg = frame.meta.get("fg_window") if frame is not None else None
                     drift = window_drifted(
                         expected_fg,

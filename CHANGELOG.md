@@ -2,6 +2,18 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.28] — 2026-12-21 (Reliable App-First Launch + Instant Window/Page Close & Bottom-Right Tray App Quit)
+- **Fixed App Launch Errors & Stale Upgrade Cache (`app_catalog.py`, `fuzzy_match.py`, `act/executor.py`, `server/session.py`)**:
+  - **Schema-Upgrade Auto-Rescan (`CATALOG_SCHEMA_VERSION = 3`)**: Upgrading from older `app-catalog.json` caches (e.g. `v0.3.26` without Uninstall Registry entries) now immediately triggers a fresh full scan instead of waiting 3.5 hours, and cache misses in `_open_windows_app` / `_can_open_locally` trigger a one-time live rescan plus running-window focus fallback.
+  - **Deeper Windows Uninstall Discovery & Working Directory Fix**: `_extract_exe_from_uninstall()` now also inspects `UninstallString` parent directories, `.ico` icon folders, and nested `bin/`/`app/`/`client/` subdirectories, strips version suffixes into aliases, and launches `.exe` apps with `cwd=<exe parent dir>` (plus `os.startfile` fallback on UAC/WinError 740) so Windows desktop apps (like NetDragon 99U / Qt / Electron apps) no longer crash or error on launch.
+  - **Brand & Core-Token Fuzzy Matching**: Folded `"网龙"` ↔ `"netdragon"` and extracted compact alphanumeric core tokens (`99u`), so `"网龙九十九游"` / `"网龙99游"` reliably matches `"NetDragon 99U"`, `"99U客户端"`, and `"99U办公 3.2.1"`.
+- **Instant 0ms Window/Page Close & Background/Tray App Quit (`act/win_apps.py`, `commands.py`, `instant.py`, `act/executor.py`, `safety/gate.py`, `server/dispatch.py`, `live/agent.py`, `brain/prompt.py`)**:
+  - Added native `close` / `quit` commands and 0ms Chinese/English instant matching — eliminating the 10–30 second VLM visual hunt for tiny `X` or tray icons:
+    - **关闭页面 / 退出页面** → `close "tab"` (restores focus off VoxPilot pill and sends `Ctrl+W` in < 50 ms).
+    - **关闭 / 关掉 / 退出 / 关闭当前窗口** (when a window is expanded) → `close "window"` (sends `WM_CLOSE` directly to the active non-VoxPilot window in < 50 ms).
+    - **关闭/退出指定软件** (e.g. `"关闭微信"`, `"退出网龙99游"`) → sends `WM_CLOSE` if expanded; if the app has NO visible window (already minimized to the bottom-right system tray!), automatically quits its tray-resident process cleanly.
+    - **彻底退出 / 关掉后台或右下角托盘软件** (e.g. `"彻底退出微信"`, `"把右下角的网龙99游关掉"`) → `quit "<app>"` gracefully sends `WM_CLOSE` then terminates remaining background/tray processes (~0.3s), while strictly blocking protected Windows OS processes and VoxPilot itself in both `SafetyGate` and `win_apps.py`.
+
 ## [v0.3.27] — 2026-12-21 (Two-System Local Intelligence: Deep App/Bookmark Inventory + Personal Habit & Spoken Alias Memory)
 - **System 1 — Machine Inventory & Change Tracking (`fuzzy_match.py`, `bookmarks.py`, `app_catalog.py`, `server/session.py`)**:
   - **Full PC App Discovery**: Added Windows Uninstall Registry scanning (`HKLM`/`WOW6432Node`/`HKCU ...\Uninstall`, catching apps installed on `D:`/`E:` drives like `网龙99U`) and Taskbar Pinned shortcuts alongside Start Menu, Desktop, `App Paths`, and Microsoft Store apps.

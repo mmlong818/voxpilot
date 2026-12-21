@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -113,7 +114,8 @@ def _open_windows_app(name: str) -> str | None:
     from ..app_catalog import get_app_catalog
 
     catalog = get_app_catalog()
-    err, entry = catalog.launch_resolved(target, habit_store=hub.habits if hub is not None else None)
+    habit_store = hub.habits if hub is not None else None
+    err, entry = catalog.launch_resolved(target, habit_store=habit_store)
     if err is None:
         if hub is not None and entry is not None:
             try:
@@ -121,6 +123,23 @@ def _open_windows_app(name: str) -> str | None:
             except Exception:
                 pass
         return None
+
+    # On cache miss: if catalog schema is outdated or hasn't scanned in the last 30s, do ONE fresh scan and retry!
+    if err.startswith("open_not_found:") and (
+        catalog.needs_schema_upgrade() or (time.time() - catalog.refreshed_at() >= 30.0)
+    ):
+        try:
+            catalog.refresh_sync()
+            err, entry = catalog.launch_resolved(target, habit_store=habit_store)
+            if err is None:
+                if hub is not None and entry is not None:
+                    try:
+                        hub.habits.record_app_use(entry.name, spoken_query=target, target_path=entry.target)
+                    except Exception:
+                        pass
+                return None
+        except Exception:
+            pass
 
     key = target.lower()
 
@@ -151,7 +170,7 @@ def _open_windows_app(name: str) -> str | None:
                 Path(base) / "Google" / "Chrome" / "Application" / candidate,
             ):
                 if sub.is_file():
-                    subprocess.Popen([str(sub)])
+                    subprocess.Popen([str(sub)], cwd=str(sub.parent))
                     if hub is not None:
                         try:
                             hub.habits.record_app_use(target, target_path=str(sub))
@@ -159,7 +178,41 @@ def _open_windows_app(name: str) -> str | None:
                             pass
                     return None
 
+    # Final fallback: if an app matching `target` is already running (even minimized), restore & focus it!
+    try:
+        from .win_apps import focus_running_windows_app
+
+        focused, disp = focus_running_windows_app(target, catalog=catalog, habit_store=habit_store)
+        if focused:
+            if hub is not None and disp:
+                try:
+                    hub.habits.record_app_use(disp, spoken_query=target)
+                except Exception:
+                    pass
+            return None
+    except Exception:
+        pass
+
     return err
+
+
+def _close_windows_app(target: str, *, force_tray: bool = False) -> tuple[str | None, str]:
+    from ..app_catalog import get_app_catalog
+    from ..memory import get_memory_hub
+    from .win_apps import close_windows_target
+
+    hub = None
+    try:
+        hub = get_memory_hub()
+    except Exception:
+        hub = None
+    catalog = get_app_catalog()
+    return close_windows_target(
+        target,
+        force_tray=force_tray,
+        catalog=catalog,
+        habit_store=hub.habits if hub is not None else None,
+    )
 
 
 @dataclass
@@ -169,6 +222,7 @@ class ExecResult:
     posted_t: float | None = None  # session time the last OS event was posted
     injected: bool = False
     error: str | None = None
+    note: str = ""
 
 
 class Executor:
@@ -199,6 +253,20 @@ class Executor:
                 return res
             # Opening apps and folders on macOS is done by the Freefall app client.
             res.error = "open needs the Freefall app client"
+            return res
+        if cmd.verb == "close" and self.live:
+            if sys.platform == "win32":
+                target = str(cmd.args.get("text") or "window")
+                force_tray = bool(cmd.args.get("force"))
+                err, summary = _close_windows_app(target, force_tray=force_tray)
+                if err is not None:
+                    res.error = err
+                else:
+                    res.posted_t = self.clock.now()
+                    res.injected = True
+                    res.note = summary
+                return res
+            res.error = "close needs Windows host execution"
             return res
         if cmd.verb not in INPUT_VERBS:
             res.posted_t = self.clock.now()

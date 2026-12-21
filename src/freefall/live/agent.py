@@ -40,11 +40,16 @@ Tools:
     scroll down        scroll up           scroll down 5      scroll @"area" 0 360
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+r (refresh)
     press {"ctrl" if sys.platform == "win32" else "cmd"}+a (select all)   press {"ctrl" if sys.platform == "win32" else "cmd"}+c / +v   press pagedown / pageup
-    open "AppName"     wait 300
+    open "AppName"     close "tab" / "window" / "AppName"     quit "AppName"     wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); VoxPilot locates it. A ref from find (@t1) also works. Never write pixel coordinates for clicks.
   For scrolling a webpage or document, ALWAYS prefer `scroll down` / `scroll up` (or `scroll down 5` / `press pagedown`) directly — it works reliably on any page without needing a named UI element.
   To go to a website in a browser: either call `act(["press {"ctrl" if sys.platform == "win32" else "cmd"}+l", "type \"bilibili.com\"", "press enter"])` or `act(["open \"https://bilibili.com\""])` directly — faster and more reliable than clicking the address bar.
   APP-LIST-FIRST RULE: When the user asks to open an app or service (e.g. 浏览器, 邮箱/邮件, 音乐, 微信, 网龙99U, 计算器), ALWAYS check User Habit Memory and the Local Installed Apps list below FIRST and call `act(["open \"AppName\""])` directly (`open` supports Chinese numeral & fuzzy matching — try `open "<app name>"` first even if speech transcribed numbers in Chinese characters!). Only open the user's single Default Browser for a website/bookmark if no matching local app exists. NEVER launch two different browsers (never open Chrome and Edge together).
+  INSTANT CLOSE / TRAY QUIT RULE: Never waste time clicking tiny 'X' buttons or hunting bottom-right tray icons!
+    - 关闭页面 / 退出页面 -> `act(["close \"tab\""])`
+    - 关闭 / 退出当前展开的窗口 -> `act(["close \"window\""])`
+    - 关闭/退出指定软件 -> `act(["close \"AppName\""])` (closes its expanded window, or exits its tray process if minimized to tray)
+    - 彻底退出 / 关掉后台或右下角托盘驻留软件 -> `act(["quit \"AppName\""])`
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.

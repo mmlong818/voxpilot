@@ -345,6 +345,13 @@ class SafetyGate:
             if any(ch in LINE_BREAKS for ch in text):
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
+        if cmd.verb == "close":
+            target = str(cmd.args.get("text") or "").strip()
+            if target.lower() not in {"", "tab", "page", "window", "current", "页面", "网页", "标签", "标签页", "窗口", "当前", "当前窗口", "当前软件"}:
+                from ..act.win_apps import is_protected_process
+
+                if is_protected_process(target):
+                    return Verdict("deny", f"protected system or VoxPilot process cannot be closed: {target}")
         if cmd.verb == "press":
             keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
                     for k in cmd.args["keys"]} - {"fn", "globe"}

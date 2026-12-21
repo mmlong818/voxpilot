@@ -36,19 +36,19 @@ from .act.keys import MODIFIERS, normalize_key, parse_combo
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
 VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-    "wait", "inspect", "say", "done", "task", "note", "point", "focus", "open", "ink",
+    "wait", "inspect", "say", "done", "task", "note", "point", "focus", "open", "close", "ink",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
     "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
     "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
-    "finish": "done", "write": "type",
+    "finish": "done", "write": "type", "quit": "close",
 }
 # Commands that change the outside world (used by safety and timing).
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open"} | ELEMENT_VERBS
+MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "close"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
 # (el_point) and ink only draw on the client's overlay.
@@ -57,11 +57,11 @@ SHOW_VERBS = {"point_at", "el_point"} | INK_VERBS
 ELEMENT_REF_VERBS = ELEMENT_VERBS | {"el_point"}
 # Lines with screenshot coordinates (grid conversion, stale checks).
 COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight"}
-# Everything Guide mode lets through. Anything else (including `open`) is
+# Everything Guide mode lets through. Anything else (including `open` / `close`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
-STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
+STRING_VERBS = {"type", "say", "done", "note", "point", "open", "close"}
 MAX_WAIT_MS = 10_000
 MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
@@ -371,6 +371,19 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             return None  # "Type the query into..." is prose, not a command
         if rest.startswith(":"):
             rest = rest[1:].strip()
+        if verb == "close":
+            force = verb_raw == "quit"
+            if not rest:
+                return Command("close", {"text": "current" if force else "window", "force": force}, raw, index)
+            if re.search(r"\s+force$", rest, re.I):
+                force = True
+                rest = re.sub(r"\s+force$", "", rest, flags=re.I).strip()
+            if _unterminated_quote(rest):
+                return bad("unterminated quoted string")
+            text = _unquote(rest) or ("current" if force else "window")
+            if len(text) > MAX_OPEN_CHARS or not text.isprintable():
+                return bad(f"close needs a short app/window target (1-{MAX_OPEN_CHARS} printable chars)")
+            return Command("close", {"text": text, "force": force}, raw, index)
         if _unterminated_quote(rest):
             return bad("unterminated quoted string")
         text = _unquote(rest)

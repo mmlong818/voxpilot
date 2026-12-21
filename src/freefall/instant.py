@@ -87,7 +87,30 @@ _ZH_REPEAT = re.compile(
     r"^(?:(再来(?:一次|一下)?|继续(?:滚动|滚|滑|翻)?|再滚(?:一下)?|再翻(?:一下)?|多滚一点)"
     r"|(再(?:稍微)?一点(?:点|儿)?|稍微再(?:滚|滑|翻)?一点(?:点|儿)?))$"
 )
-_ZH_OPEN = re.compile(r"^(?:打开|启动|切换到)\s*(.+)$")
+_ZH_OPEN = re.compile(r"^(?:打开|启动|运行|开启|调出|点开|切换到|切到)(?:一下)?\s*(.+)$")
+_ZH_CLOSE_PAGE = re.compile(
+    r"^(?:关闭|关掉|退出|退掉)(?:一下)?(?:当前|这个|该)?(?:页面|网页)$"
+    r"|^把(?:当前|这个|该)?(?:页面|网页)(?:关闭|关掉|关了|退出|退掉)$"
+)
+_ZH_CLOSE_WINDOW = re.compile(
+    r"^(?:关闭|关掉|退出|退掉)(?:一下)?(?:当前|这个|该)?(?:窗口|软件|应用|程序|画面|界面|它)?$"
+    r"|^把(?:当前|这个|该)?(?:窗口|软件|应用|程序|它)(?:关闭|关掉|关了|退出|退掉)$"
+)
+_ZH_FORCE_QUIT_CURRENT = re.compile(
+    r"^(?:彻底|完全|强行|强制|后台)(?:关闭|关掉|退出|退掉|结束)(?:一下)?(?:当前|这个|该)?(?:窗口|软件|应用|程序|进程)?$"
+    r"|^把(?:当前|这个|该)?(?:软件|应用|程序)(?:彻底|完全)(?:关闭|关掉|关了|退出|退掉)$"
+)
+_ZH_FORCE_QUIT_APP = re.compile(
+    r"^(?:(?:彻底|完全|强行|强制)(?:关闭|关掉|退出|退掉|结束)|结束)"
+    r"(?:一下)?(?:后台(?:驻留)?的?|右下角(?:托盘|图标)?(?:驻留)?的?|托盘(?:里|中)?(?:驻留)?的?|我的)?\s*(.+?)\s*(?:进程|程序|软件|应用|图标)?$"
+    r"|^(?:关闭|关掉|退出|退掉)(?:一下)?(?:后台(?:驻留)?的?|右下角(?:托盘|图标)?(?:驻留)?的?|托盘(?:里|中)?(?:驻留)?的?)\s*(.+?)\s*(?:进程|程序|软件|应用|图标)?$"
+    r"|^把(?:后台(?:驻留)?的?|右下角(?:托盘|图标)?(?:驻留)?的?|托盘(?:里|中)?(?:驻留)?的?)\s*(.+?)\s*(?:进程|程序|软件|应用|图标)?(?:彻底|完全)?(?:关闭|关掉|关了|退出|退掉|结束)$"
+    r"|^把(?:我的)?\s*(.+?)\s*(?:进程|程序|软件|应用)?(?:彻底|完全|强行|强制)(?:关闭|关掉|关了|退出|退掉|结束)$"
+)
+_ZH_CLOSE_APP = re.compile(
+    r"^(?:关闭|关掉|退出|退掉)(?:一下)?(?:我的|这个|那个|本地的?)?\s*(.+?)$"
+    r"|^把(?:我的|这个|那个|本地的?)?\s*(.+?)\s*(?:关闭|关掉|关了|退出|退掉)$"
+)
 _ZH_TYPE = re.compile(r"^(?:输入|打字|键入|写入|填(?:入|写)?)\s*[：:]?\s*(.+)$")
 _ZH_PRESS = re.compile(r"^(?:按下?|敲(?:一下)?)\s*(.+)$")
 _ZH_KEY_ALIASES: dict[str, str] = {
@@ -149,8 +172,8 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat | multi
-    text: str = ""  # open: the name; type: the text
+    kind: str  # open | close | scroll | press | click | type | repeat | multi
+    text: str = ""  # open/close: target name; type: text
     keys: tuple[str, ...] = ()
     dx: int = 0
     dy: int = 0
@@ -158,6 +181,7 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     lines: tuple[str, ...] = ()  # multi: pre-built command lines
+    force: bool = False  # close: True for tray/background force quit
 
 
 def _clean(text: str) -> str:
@@ -351,7 +375,46 @@ def _match_zh(s: str, *, last_scroll: tuple[float, int, int] | None, now: float 
                 return Intent("press", keys=tuple(keys))
         return None
 
-    # 8. Open ("打开 记事本", "打开 Chrome", "打开 https://openai.com", "打开 github.com")
+    # 8. Close / Quit (0ms instant: page/tab, expanded window, named app, or background/tray force-quit!)
+    if _ZH_FORCE_QUIT_CURRENT.match(s):
+        return Intent("close", text="current", force=True)
+    if _ZH_CLOSE_PAGE.match(s):
+        return Intent("close", text="tab", force=False)
+    if _ZH_CLOSE_WINDOW.match(s):
+        return Intent("close", text="window", force=False)
+
+    def _clean_close_target(raw_name: str) -> str | None:
+        name = re.sub(r"^(?:我的|本机|本地的?|电脑里的?|这个|那个)\s*", "", (raw_name or "").strip()).strip()
+        name = re.sub(r"(?:应用|软件|程序|客户端|窗口|图标|进程)$", "", name).strip()
+        if (
+            not name
+            or len(name) > MAX_OPEN_CHARS
+            or len(name.split()) > 4
+            or not _ZH_OPEN_NAME.match(name)
+            or _ZH_TASKY.search(name)
+            or _TASKY.search(name)
+            or "的" in name
+            or name in _ZH_OPEN_STOP
+            or name.lower() in {"tab", "window", "it", "this", "that"}
+        ):
+            return None
+        return name
+
+    m = _ZH_FORCE_QUIT_APP.match(s)
+    if m:
+        raw_t = next((g for g in m.groups() if g), "")
+        cleaned_t = _clean_close_target(raw_t)
+        if cleaned_t:
+            return Intent("close", text=cleaned_t, force=True)
+
+    m = _ZH_CLOSE_APP.match(s)
+    if m:
+        raw_t = next((g for g in m.groups() if g), "")
+        cleaned_t = _clean_close_target(raw_t)
+        if cleaned_t:
+            return Intent("close", text=cleaned_t, force=False)
+
+    # 9. Open ("打开 记事本", "打开 Chrome", "打开我的网龙99游", "打开 https://openai.com", "打开 github.com")
     m = _ZH_OPEN.match(s)
     if m:
         raw_target = m.group(1).strip()
@@ -364,7 +427,8 @@ def _match_zh(s: str, *, last_scroll: tuple[float, int, int] | None, now: float 
         # still check local AppCatalog first via Session.start() / planner instead of blindly failing instant open.
         if re.match(r"^(?:网页版|网页的|网站)", raw_target):
             return None
-        name = re.sub(r"(?:应用|软件|程序|文件夹)$", "", raw_target).strip()
+        stripped_lead = re.sub(r"^(?:我的|本机|本地的?|电脑里的?|这个|那个)\s*", "", raw_target).strip()
+        name = re.sub(r"(?:应用|软件|程序|客户端|文件夹)$", "", stripped_lead).strip()
         if (
             not name
             or len(name) > MAX_OPEN_CHARS
@@ -425,6 +489,33 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
     }
     if low in en_shortcuts:
         return Intent("press", keys=en_shortcuts[low])
+
+    # English 0ms close / quit commands (page, window, named app, or tray/background force quit)
+    if low in {"close page", "exit page"}:
+        return Intent("close", text="tab", force=False)
+    if low in {"close", "close window", "close this window", "close app", "exit window"}:
+        return Intent("close", text="window", force=False)
+    if low in {"force quit", "quit app", "quit window"}:
+        return Intent("close", text="current", force=True)
+    if low.startswith("force quit ") and len(low) > 11:
+        name = re.sub(r"^(the|my)\s+", "", s[11:].strip(), flags=re.I).strip()
+        name = re.sub(r"\s+(app|application|window)$", "", name, flags=re.I).strip()
+        if name and len(name) <= MAX_OPEN_CHARS and _OPEN_NAME.match(name) and not _TASKY.search(name):
+            return Intent("close", text=name, force=True)
+    if verb in {"close", "quit"} and rest:
+        force = verb == "quit"
+        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+        name = re.sub(r"\s+(app|application|window)$", "", name, flags=re.I).strip()
+        if (
+            name
+            and len(name) <= MAX_OPEN_CHARS
+            and len(name.split()) <= 4
+            and _OPEN_NAME.match(name)
+            and not _ARTICLE.match(name)
+            and not _TASKY.search(name)
+            and name.lower() not in {"tab", "window", "page", "it", "this", "that"}
+        ):
+            return Intent("close", text=name, force=force)
 
     if verb == "type" and rest:
         q = _quoted(rest)
@@ -544,6 +635,9 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["type " + quote(intent.text)]
     if k == "open":
         return ["open " + quote(intent.text)]
+    if k == "close":
+        verb = "quit" if intent.force else "close"
+        return [f"{verb} " + quote(intent.text or ("current" if intent.force else "window"))]
     if k == "click":
         if pointer is None:
             raise InstantError("Point at what to click, then hold the talk keys and say “click”: "

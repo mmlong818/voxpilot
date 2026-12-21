@@ -1545,6 +1545,9 @@ class Session:
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
         "open_not_found": "no app or folder by that name",
+        "close_not_running": "未发现正在运行或后台驻留的该软件",
+        "close_not_found": "当前没有可关闭的前台窗口",
+        "protected_process": "为保护系统稳定，禁止关闭系统关键进程或 VoxPilot 自身",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "observation_stale": "the active window changed before acting; try again",
@@ -1579,8 +1582,15 @@ class Session:
             from ..memory import get_memory_hub
 
             hub = get_memory_hub(self.cfg.data_dir)
-            if get_app_catalog(self.cfg.data_dir).resolve(raw, habit_store=hub.habits) is not None:
+            catalog = get_app_catalog(self.cfg.data_dir)
+            if catalog.resolve(raw, habit_store=hub.habits) is not None:
                 return True
+            # If user just upgraded from an older AppCatalog schema (e.g. missing Uninstall Registry),
+            # run one synchronous rescan right away so local apps win immediately on the very first try!
+            if sys.platform == "win32" and (catalog.needs_schema_upgrade() or catalog.refreshed_at() <= 0.0):
+                catalog.refresh_sync()
+                if catalog.resolve(raw, habit_store=hub.habits) is not None:
+                    return True
         except Exception:
             pass
         return False

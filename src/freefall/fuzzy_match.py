@@ -107,7 +107,7 @@ def normalize_entity(text: str) -> str:
     return s
 
 
-# Common Chinese STT homophones for letters/brands in app & site names.
+# Common Chinese STT homophones & brand aliases in app & site names.
 _PHONETIC_RULES: tuple[tuple[str, str], ...] = (
     ("哔哩哔哩", "bilibili"),
     ("比哩比哩", "bilibili"),
@@ -116,15 +116,9 @@ _PHONETIC_RULES: tuple[tuple[str, str], ...] = (
     ("丘丘", "qq"),
     ("维皮埃斯", "wps"),
     ("皮匹提", "ppt"),
-    ("网龙", "nd"),  # keep original in normalize_entity; phonetic_fold aligns short/brand forms
+    ("网龙", "netdragon"),
 )
-_HOMOPHONE_CHAR_MAP = str.maketrans({
-    "游": "u",
-    "优": "u",
-    "由": "u",
-    "幽": "u",
-    "悠": "u",
-})
+_CORE_TOKEN_RE = re.compile(r"[a-z]+\d+[a-z]*|\d+[a-z]+|\d{3,}")
 
 
 def phonetic_fold(text: str) -> str:
@@ -133,7 +127,7 @@ def phonetic_fold(text: str) -> str:
     if not s:
         return ""
     for src, dst in _PHONETIC_RULES:
-        if src in s and src != "网龙":
+        if src in s:
             s = s.replace(src, dst)
     # Only fold trailing or digit-adjacent '游/优/由' -> 'u' so unrelated words like "旅游" aren't distorted.
     s = re.sub(r"(\d)[游优由幽悠]", r"\1u", s)
@@ -172,17 +166,30 @@ def fuzzy_score(query: str, candidate: str) -> float:
         else:
             return 0.0
 
+    # Distinctive alphanumeric core token match (e.g. "99u" shared by "网龙99游" and "NetDragon 99U 客户端" / "99U办公 3.2.1").
+    _SUB_NUM_ALPHA = re.compile(r"\d+[a-z]+")
+    q_core = {tok for tok in (_CORE_TOKEN_RE.findall(qf) + _SUB_NUM_ALPHA.findall(qf)) if len(tok) >= 3}
+    c_core = {tok for tok in (_CORE_TOKEN_RE.findall(cf) + _SUB_NUM_ALPHA.findall(cf)) if len(tok) >= 3}
+    core_overlap = q_core & c_core
+    core_floor = 0.0
+    if core_overlap:
+        # Tokens with BOTH digits and letters (like "99u", "win11") are highly distinctive.
+        if any(any(ch.isalpha() for ch in t) and any(ch.isdigit() for ch in t) for t in core_overlap):
+            core_floor = 0.88
+        else:
+            core_floor = 0.78
+
     # Clean substring match on normalized or phonetic-folded strings.
     for a, b in ((q, c), (qf, cf)):
         if len(a) >= 2 and len(b) >= 2 and (a in b or b in a):
             short, long = (a, b) if len(a) <= len(b) else (b, a)
             ratio = len(short) / max(1, len(long))
             # Avoid tiny 2-char substring matching a huge 20-char unrelated name unless digits also align.
-            if ratio >= 0.35 or num_bonus > 0:
-                return min(0.95, 0.78 + 0.16 * ratio + num_bonus * 0.5)
+            if ratio >= 0.35 or num_bonus > 0 or core_floor > 0:
+                return max(core_floor, min(0.95, 0.78 + 0.16 * ratio + num_bonus * 0.5))
 
     # Combined bigram Dice + SequenceMatcher on both normalized and phonetic-folded forms.
-    best = 0.0
+    best = core_floor
     for a, b in ((q, c), (qf, cf)):
         if not a or not b:
             continue

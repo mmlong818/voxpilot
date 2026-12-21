@@ -275,39 +275,82 @@ def _scan_windows_registry_app_paths() -> list[AppEntry]:
     return out
 
 
-_SKIP_EXE_STEMS = ("unins", "uninstall", "setup", "install", "update", "updater", "crash", "helper", "service", "daemon")
+_SKIP_EXE_STEMS = ("unins", "uninstall", "setup", "install", "update", "updater", "crash", "helper", "service", "daemon", "bugreport", "elevate")
+_SUBDIR_EXE_HINTS = ("bin", "app", "client", "program", "release", "win64", "x64", "application")
+_VERSION_SUFFIX_RE = re.compile(r"\s*(?:\(?\s*(?:64-?bit|32-?bit|x64|x86)\s*\)?|\bv?\d+(?:\.\d+){1,3}\b).*$", re.I)
 
 
-def _extract_exe_from_uninstall(display_icon: str, install_loc: str, display_name: str) -> str | None:
-    """Resolve a launchable main .exe from Windows Uninstall registry metadata."""
-    raw = (display_icon or "").strip()
-    if raw:
-        if "," in raw and not raw.lower().endswith(".exe"):
-            raw = raw.rsplit(",", 1)[0].strip()
-        raw = raw.strip().strip('"')
-        if raw.lower().endswith(".exe"):
-            p = Path(raw)
-            if p.is_file() and not p.stem.lower().startswith(_SKIP_EXE_STEMS):
-                return str(p)
+def _extract_path_from_reg_cmd(raw: str) -> Path | None:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    if s.startswith('"') and '"' in s[1:]:
+        s = s[1 : s.index('"', 1)]
+    else:
+        if "," in s and not s.lower().endswith(".exe"):
+            s = s.rsplit(",", 1)[0].strip()
+        # Strip trailing CLI switches like " /S" or " --uninstall"
+        m = re.match(r"^(.+?\.(?:exe|ico|dll|lnk))(?:\s|$)", s, re.I)
+        if m:
+            s = m.group(1)
+    s = s.strip().strip('"')
+    return Path(s) if s else None
+
+
+def _extract_exe_from_uninstall(
+    display_icon: str,
+    install_loc: str,
+    display_name: str,
+    uninstall_str: str = "",
+) -> str | None:
+    """Resolve a launchable main .exe from Windows Uninstall registry metadata.
+
+    Checks DisplayIcon (.exe), InstallLocation, DisplayIcon parent (even if .ico),
+    UninstallString parent, and common depth-1 subdirs (bin/, app/, client/, etc.).
+    """
+    icon_path = _extract_path_from_reg_cmd(display_icon)
+    if icon_path is not None and icon_path.suffix.lower() == ".exe":
+        if icon_path.is_file() and not icon_path.stem.lower().startswith(_SKIP_EXE_STEMS):
+            return str(icon_path)
+
+    candidate_dirs: list[Path] = []
     loc = (install_loc or "").strip().strip('"')
     if loc:
-        folder = Path(loc)
-        if folder.is_dir():
-            try:
-                exes = [
-                    p
-                    for p in folder.iterdir()
-                    if p.is_file()
-                    and p.suffix.lower() == ".exe"
-                    and not p.stem.lower().startswith(_SKIP_EXE_STEMS)
-                ]
-                if exes:
-                    from .fuzzy_match import fuzzy_score
+        candidate_dirs.append(Path(loc))
+    if icon_path is not None and icon_path.parent:
+        candidate_dirs.append(icon_path.parent)
+    uninst_path = _extract_path_from_reg_cmd(uninstall_str)
+    if uninst_path is not None and uninst_path.parent:
+        candidate_dirs.append(uninst_path.parent)
 
-                    exes.sort(key=lambda p: (-fuzzy_score(display_name, p.stem), len(p.stem)))
-                    return str(exes[0])
+    seen_dirs: set[str] = set()
+    exes: list[Path] = []
+    for folder in candidate_dirs:
+        key = str(folder).lower()
+        if not key or key in seen_dirs or not folder.is_dir():
+            continue
+        seen_dirs.add(key)
+        scan_dirs = [folder]
+        try:
+            for child in folder.iterdir():
+                if child.is_dir() and child.name.lower() in _SUBDIR_EXE_HINTS:
+                    scan_dirs.append(child)
+        except OSError:
+            pass
+        for d in scan_dirs:
+            try:
+                for p in d.iterdir():
+                    if (
+                        p.is_file()
+                        and p.suffix.lower() == ".exe"
+                        and not p.stem.lower().startswith(_SKIP_EXE_STEMS)
+                    ):
+                        exes.append(p)
             except OSError:
-                pass
+                continue
+    if exes:
+        exes.sort(key=lambda p: (-fuzzy_score(display_name, p.stem), len(p.stem)))
+        return str(exes[0])
     return None
 
 
@@ -369,12 +412,19 @@ def _scan_windows_uninstall_registry() -> list[AppEntry]:
                                 loc, _ = winreg.QueryValueEx(app_key, "InstallLocation")
                             except OSError:
                                 loc = ""
-                            exe = _extract_exe_from_uninstall(str(icon or ""), str(loc or ""), name)
+                            try:
+                                uninst, _ = winreg.QueryValueEx(app_key, "UninstallString")
+                            except OSError:
+                                uninst = ""
+                            exe = _extract_exe_from_uninstall(str(icon or ""), str(loc or ""), name, str(uninst or ""))
                             if not exe:
                                 continue
                             seen.add(nkey)
                             stem = Path(exe).stem
                             extra_aliases = list(_SYNONYM_MAP.get(low, ()))
+                            stripped_ver = _VERSION_SUFFIX_RE.sub("", name).strip()
+                            if stripped_ver and stripped_ver != name and len(stripped_ver) >= 2:
+                                extra_aliases.append(stripped_ver)
                             if stem and _norm(stem) != nkey:
                                 extra_aliases.append(stem)
                             aliases = tuple(dict.fromkeys(a for a in extra_aliases if a and a.lower() != low))
@@ -515,6 +565,9 @@ def extract_target_phrase(user_text: str) -> str:
     return stripped or candidate
 
 
+CATALOG_SCHEMA_VERSION = 3
+
+
 class AppCatalog:
     """In-memory + disk-cached mirror of local Windows apps, capabilities, and recent changes."""
 
@@ -523,6 +576,7 @@ class AppCatalog:
         self._lock = threading.Lock()
         self._entries: list[AppEntry] = list(entries) if entries is not None else []
         self._refreshed_at: float = 0.0
+        self._schema_version: int = CATALOG_SCHEMA_VERSION if entries is not None else 0
         self._refreshing: bool = False
         self._recent_changes: dict[str, Any] = {"added": [], "removed": [], "changed_at": 0.0}
         if entries is None:
@@ -535,9 +589,11 @@ class AppCatalog:
     def _load_initial(self) -> None:
         loaded: list[AppEntry] = []
         recent_changes: dict[str, Any] = {"added": [], "removed": [], "changed_at": 0.0}
+        schema_ver = 0
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
             if isinstance(raw, dict):
+                schema_ver = int(raw.get("version") or 0)
                 for item in raw.get("apps", []):
                     if isinstance(item, dict):
                         ent = AppEntry.from_dict(item)
@@ -553,11 +609,13 @@ class AppCatalog:
                     }
         except Exception:
             loaded = []
+            schema_ver = 0
         if not loaded and sys.platform == "win32":
             loaded = _builtin_windows_entries()
         with self._lock:
             self._entries = loaded
             self._recent_changes = recent_changes
+            self._schema_version = schema_ver
 
     def entries(self) -> list[AppEntry]:
         with self._lock:
@@ -566,6 +624,10 @@ class AppCatalog:
     def refreshed_at(self) -> float:
         with self._lock:
             return self._refreshed_at
+
+    def needs_schema_upgrade(self) -> bool:
+        with self._lock:
+            return self._schema_version < CATALOG_SCHEMA_VERSION
 
     def recent_changes(self) -> dict[str, Any]:
         with self._lock:
@@ -586,6 +648,7 @@ class AppCatalog:
             removed = sorted(prev_by_key[k] for k in (prev_by_key.keys() - next_by_key.keys())) if had_prior else []
             self._entries = list(scanned)
             self._refreshed_at = now
+            self._schema_version = CATALOG_SCHEMA_VERSION
             if added or removed:
                 self._recent_changes = {
                     "added": added[:20],
@@ -611,7 +674,10 @@ class AppCatalog:
         if sys.platform != "win32":
             return
         with self._lock:
-            if self._refreshing or (self._refreshed_at and time.time() - self._refreshed_at < min_interval_s):
+            needs_upgrade = self._schema_version < CATALOG_SCHEMA_VERSION
+            if self._refreshing:
+                return
+            if not needs_upgrade and self._refreshed_at and time.time() - self._refreshed_at < min_interval_s:
                 return
             self._refreshing = True
 
@@ -633,7 +699,7 @@ class AppCatalog:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     json.dump(
                         {
-                            "version": 2,
+                            "version": CATALOG_SCHEMA_VERSION,
                             "updated_at": round(time.time(), 1),
                             "recent_changes": rc,
                             "apps": [e.to_dict() for e in entries],
@@ -920,7 +986,16 @@ class AppCatalog:
                 return None, entry
             if entry.kind == "exe":
                 resolved = entry.target if Path(entry.target).is_file() else (shutil.which(entry.target) or entry.target)
-                subprocess.Popen([resolved])
+                exe_path = Path(resolved)
+                cwd = str(exe_path.parent) if exe_path.is_file() else None
+                try:
+                    subprocess.Popen([resolved], cwd=cwd)
+                except OSError:
+                    # Fallback (e.g. WinError 740 elevation or shell-registered exe): let ShellExecuteW launch cleanly.
+                    if hasattr(os, "startfile"):
+                        os.startfile(resolved)  # type: ignore[attr-defined]
+                    else:
+                        raise
                 return None, entry
         except Exception as exc:
             # Fallback: for calc.exe on locked-down Windows 11, try calculator: URI.
@@ -976,13 +1051,17 @@ class AppCatalog:
         )
 
 
-_GLOBAL_CATALOG: AppCatalog | None = None
+_GLOBAL_CATALOGS: dict[str, AppCatalog] = {}
+_CATALOG_LOCK = threading.Lock()
 
 
 def get_app_catalog(data_dir: str | Path | None = None) -> AppCatalog:
-    global _GLOBAL_CATALOG
-    if _GLOBAL_CATALOG is None:
-        base = data_dir or (Path.home() / ".freefall")
-        _GLOBAL_CATALOG = AppCatalog.in_data_dir(base)
-        _GLOBAL_CATALOG.refresh_async()
-    return _GLOBAL_CATALOG
+    base = Path(data_dir or (Path.home() / ".freefall")).expanduser().resolve()
+    key = str(base).lower()
+    with _CATALOG_LOCK:
+        cat = _GLOBAL_CATALOGS.get(key)
+        if cat is None:
+            cat = AppCatalog.in_data_dir(base)
+            cat.refresh_async()
+            _GLOBAL_CATALOGS[key] = cat
+        return cat
