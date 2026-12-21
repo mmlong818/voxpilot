@@ -87,12 +87,25 @@ def _open_windows_app(name: str) -> str | None:
         _kind, err = launch_clean_browser()
         return err
 
+    from ..memory import get_memory_hub
+
+    hub = None
+    try:
+        hub = get_memory_hub()
+    except Exception:
+        hub = None
+
     from ..instant import safe_open_url
 
     safe_url = safe_open_url(target)
     if safe_url is not None:
         try:
             os.startfile(safe_url)  # type: ignore[attr-defined]
+            if hub is not None:
+                try:
+                    hub.habits.record_site_use("", safe_url, spoken_query=target)
+                except Exception:
+                    pass
             return None
         except Exception as exc:
             return f"open_failed: {type(exc).__name__}: {exc}"
@@ -100,8 +113,13 @@ def _open_windows_app(name: str) -> str | None:
     from ..app_catalog import get_app_catalog
 
     catalog = get_app_catalog()
-    err = catalog.launch(target)
+    err, entry = catalog.launch_resolved(target, habit_store=hub.habits if hub is not None else None)
     if err is None:
+        if hub is not None and entry is not None:
+            try:
+                hub.habits.record_app_use(entry.name, spoken_query=target, target_path=entry.target)
+            except Exception:
+                pass
         return None
 
     key = target.lower()
@@ -110,10 +128,20 @@ def _open_windows_app(name: str) -> str | None:
     for candidate in _WIN_APP_ALIASES.get(key, ()):
         if candidate.endswith(":"):
             os.startfile(candidate)  # type: ignore[attr-defined]
+            if hub is not None:
+                try:
+                    hub.habits.record_app_use(target, target_path=candidate)
+                except Exception:
+                    pass
             return None
         resolved = shutil.which(candidate)
         if resolved:
             subprocess.Popen([resolved])
+            if hub is not None:
+                try:
+                    hub.habits.record_app_use(target, target_path=resolved)
+                except Exception:
+                    pass
             return None
         for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LOCALAPPDATA")):
             if not base:
@@ -124,6 +152,11 @@ def _open_windows_app(name: str) -> str | None:
             ):
                 if sub.is_file():
                     subprocess.Popen([str(sub)])
+                    if hub is not None:
+                        try:
+                            hub.habits.record_app_use(target, target_path=str(sub))
+                        except Exception:
+                            pass
                     return None
 
     return err

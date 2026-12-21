@@ -832,10 +832,10 @@ class Session:
                 from ..memory import get_memory_hub
 
                 hub = get_memory_hub(self.cfg.data_dir)
-                hub.apps.forget(
-                    str(d.get("app") or "").strip() or None,
-                    clear_all=bool(d.get("all")),
-                )
+                target_name = str(d.get("app") or "").strip() or None
+                clear_all = bool(d.get("all"))
+                hub.apps.forget(target_name, clear_all=clear_all)
+                hub.habits.forget(target_name, clear_all=clear_all)
                 await self.publish_memory()
             case "demo.start":
                 rec = self._ensure_recorder()
@@ -980,8 +980,10 @@ class Session:
             await self._finish_active_schedule(ok=True, note="已执行完成")
 
     async def _scheduler_loop(self) -> None:
+        from ..memory import get_memory_hub
         from ..scheduler import ScheduleStore
 
+        last_idle_check = time.monotonic()
         while True:
             await asyncio.sleep(15.0)
             if not self.host_exec:
@@ -990,6 +992,21 @@ class Session:
                 continue
             if self.recorder and self.recorder.active:
                 continue
+            # System 1 background idle refresh every 3.5 hours when no tasks are running.
+            now_mono = time.monotonic()
+            if (
+                now_mono - last_idle_check >= 600.0
+                and (now_mono - self._task_started_mono) >= 120.0
+                and not (self.live is not None and getattr(self.live, "tasks", None))
+            ):
+                last_idle_check = now_mono
+                try:
+                    hub = get_memory_hub(self.cfg.data_dir)
+                    if hub.needs_idle_refresh():
+                        await asyncio.to_thread(hub.refresh_environment_sync)
+                        await self.publish_memory()
+                except Exception:
+                    pass
             try:
                 due = ScheduleStore.in_data_dir(self.cfg.data_dir).due_jobs()
             except Exception:
@@ -1095,6 +1112,13 @@ class Session:
             ),
         )
         active_app = self._current_app_name()
+        hub = None
+        try:
+            from ..memory import get_memory_hub
+
+            hub = get_memory_hub(self.cfg.data_dir)
+        except Exception:
+            hub = None
         if self.host_exec:
             try:
                 from ..app_catalog import get_app_catalog
@@ -1104,7 +1128,11 @@ class Session:
                 if catalog_hint:
                     b.hints.append(catalog_hint)
                 if user_text:
-                    req_hint = catalog.request_resolution_hint(user_text)
+                    req_hint = catalog.request_resolution_hint(
+                        user_text,
+                        habit_store=hub.habits if hub is not None else None,
+                        bookmark_index=hub.bookmarks if hub is not None else None,
+                    )
                     if req_hint:
                         b.hints.append(req_hint)
             except Exception:
@@ -1132,14 +1160,12 @@ class Session:
                         )
                 except Exception:
                     pass
-        try:
-            from ..memory import get_memory_hub
-
-            hub = get_memory_hub(self.cfg.data_dir)
-            for mh in hub.prompt_hints([active_app] if active_app else [], user_text=user_text):
-                b.hints.append(mh)
-        except Exception:
-            pass
+        if hub is not None:
+            try:
+                for mh in hub.prompt_hints([active_app] if active_app else [], user_text=user_text):
+                    b.hints.append(mh)
+            except Exception:
+                pass
         if user_text and self.host_exec:
             try:
                 from ..file_tools import build_file_context_hint
@@ -1247,11 +1273,14 @@ class Session:
             hub = get_memory_hub(self.cfg.data_dir)
             snap = await asyncio.to_thread(hub.refresh_environment_sync)
             await self.emit("memory.updated", **snap)
+            bm_note = f"、{snap['bookmarks_count']} 条备用收藏夹" if snap.get("bookmarks_count") else ""
+            added = snap.get("recent_added_apps") or []
+            chg_note = f"（新发现：{'、'.join(added[:3])}）" if added else ""
             await self.emit(
                 "say",
                 text=(
-                    f"已更新电脑环境记忆：识别 {snap['apps_count']} 个软件、"
-                    f"{len(snap['drives'])} 个磁盘、{snap['folders_count']} 个常用目录。"
+                    f"已更新电脑环境记忆：识别 {snap['apps_count']} 个软件{bm_note}、"
+                    f"{len(snap['drives'])} 个磁盘、{snap['folders_count']} 个常用目录{chg_note}。"
                 ),
             )
             return None
@@ -1371,6 +1400,7 @@ class Session:
             app_name = getattr(b, "_opened", None) or self._current_app_name()
             if not app_name:
                 return
+            from ..app_catalog import extract_target_phrase
             from ..memory import get_memory_hub
 
             hub = get_memory_hub(self.cfg.data_dir)
@@ -1382,7 +1412,16 @@ class Session:
                 confirmed=getattr(b, "confirmed", None),
                 error_note=error_note,
             )
-            if recorded:
+            habit_recorded = False
+            if outcome == "success":
+                spoken = extract_target_phrase(goal)
+                first_confirmed = next((c for c in (getattr(b, "confirmed", None) or []) if not c.lower().startswith(("say ", "done"))), "")
+                habit_recorded = hub.habits.record_app_use(
+                    app_name,
+                    spoken_query=spoken if spoken and len(spoken) <= 24 else "",
+                    action_hint=first_confirmed,
+                )
+            if recorded or habit_recorded:
                 await self.publish_memory()
         except Exception:
             pass
@@ -1537,8 +1576,10 @@ class Session:
             pass
         try:
             from ..app_catalog import get_app_catalog
+            from ..memory import get_memory_hub
 
-            if get_app_catalog(self.cfg.data_dir).resolve(raw) is not None:
+            hub = get_memory_hub(self.cfg.data_dir)
+            if get_app_catalog(self.cfg.data_dir).resolve(raw, habit_store=hub.habits) is not None:
                 return True
         except Exception:
             pass
@@ -1586,6 +1627,11 @@ class Session:
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             elif self.host_exec:
+                if intent.kind == "open":
+                    try:
+                        await self.publish_memory()
+                    except Exception:
+                        pass
                 await self.emit("say", text=f"已执行：{t.title[:60]}")
         except instant.InstantError as exc:
             self.stopped.add(t.id)

@@ -2,6 +2,16 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.27] — 2026-12-21 (Two-System Local Intelligence: Deep App/Bookmark Inventory + Personal Habit & Spoken Alias Memory)
+- **System 1 — Machine Inventory & Change Tracking (`fuzzy_match.py`, `bookmarks.py`, `app_catalog.py`, `server/session.py`)**:
+  - **Full PC App Discovery**: Added Windows Uninstall Registry scanning (`HKLM`/`WOW6432Node`/`HKCU ...\Uninstall`, catching apps installed on `D:`/`E:` drives like `网龙99U`) and Taskbar Pinned shortcuts alongside Start Menu, Desktop, `App Paths`, and Microsoft Store apps.
+  - **Chinese-Aware Numeral & Phonetic Fuzzy Matching**: Automatically converts spoken & financial Chinese numerals (`"九十九"` / `"玖拾玖"` / `"九九"` → `"99"`, `"三六零"` / `"三百六十"` → `"360"`) and folds common STT homophones (`"99游"` ↔ `"99u"`, `"扣扣"` ↔ `"qq"`), with an explicit digit-conflict guard (`360` never matches `163`). Saying `"打开网龙九十九游"` or `"打开网龙99游"` now directly launches local `"网龙99U"` at 0ms instead of falling back to the browser.
+  - **Recent Change Diffing & 3.5-Hour Idle Auto-Scan**: Tracks newly installed (`added`) and uninstalled (`removed`) apps across scans and silently refreshes apps, folders, and bookmarks in the background every **3.5 hours when idle** (never interrupting active tasks).
+  - **Tier-2 Browser Bookmarks Index (On-Demand Fallback Only)**: Safely reads local Edge & Chrome `Bookmarks` JSON (stripping sensitive query parameters like `token=`/`auth=`/`key=`) into a local disk index without bloating model prompts; returns top 1–3 matching bookmarks ONLY when no local desktop app matches.
+- **System 2 — Personal Habit & Usage Memory (`memory.py`, `act/executor.py`, `server/session.py`, `live/agent.py`, `ui/src/components/SkydiveSettings.tsx`)**:
+  - Added persistent **`UserHabitStore` (`user-habits.json`)** recording the user's most frequently opened local apps and websites, usage counts, recurring sanitized actions, and automatically learned **spoken/voice aliases** (e.g. `"网龙九十九游"` / `"网龙99游"` → `"网龙99U"`).
+  - Added **Tier-0 Instant Recall** before Tier-1 App Fuzzy and Tier-2 Bookmarks so frequently used targets resolve immediately without hunting, plus a redesigned Settings → **双系统本地记忆** view displaying both System 1 inventory/changes and System 2 habits/aliases.
+
 ## [v0.3.26] — 2026-12-21 (Hotfix: Restore Reliable Voice Recognition & Eliminate VAD Hangover Deadlock)
 - **Fixed Voice Recognition Regression (`live/agent.py`, `live/openai.py`, `audio/stt.py`, `ui/src/App.tsx`)**:
   - **Root Cause 1 (VAD Deadlock)**: In `v0.3.25`, `AdaptiveVAD.hangover_s` was tightened to `550ms` while OpenAI Realtime `server_vad.silence_duration_ms` was raised to `550ms` — causing `AdaptiveVAD` to stop sending trailing silence right *before* OpenAI detected `speech_stopped`! Raised `AdaptiveVAD.hangover_s` to **`1.25s`** (`base_threshold=0.010`, `snr_ratio=2.4`) and tuned `server_vad` to `threshold=0.52`, `silence_duration_ms=420ms` (with an automated invariant test guaranteeing `hangover_s >= silence_duration_ms + 500ms`).

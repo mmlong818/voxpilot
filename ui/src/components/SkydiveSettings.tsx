@@ -1055,10 +1055,10 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             )}
           </div>
 
-          {/* Group 5: Persistent Computer & Per-App Experience Memory */}
+          {/* Group 5: Two-System Local Intelligence (System 1 Inventory + System 2 Habits & Skills) */}
           <div className="sd-row-col sd-row-divider">
             <div className="sd-row-head">
-              <strong>电脑与应用记忆（越用越懂你）</strong>
+              <strong>双系统本地记忆（先找本机软件，越用越懂你）</strong>
               <div className="sd-inline-group">
                 <button
                   type="button"
@@ -1066,36 +1066,131 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                   disabled={connection !== "connected"}
                   onClick={() => {
                     onRefreshMemory();
-                    setMemoryMsg("正在重新扫描本机已装软件、磁盘与常用目录…");
+                    setMemoryMsg("正在重新盘点本机已装软件、浏览器收藏夹与常用目录…");
                   }}
                 >
-                  刷新电脑目录
+                  立即重新盘点
                 </button>
-                {memorySnapshot && memorySnapshot.learned_apps.length > 0 && (
-                  <button
-                    type="button"
-                    className="sd-btn-danger-link"
-                    onClick={() => {
-                      onForgetMemory(undefined, true);
-                      setExpandedMemApp(null);
-                      setMemoryMsg("已清空全部软件的使用经验记忆（不影响本机目录）。");
-                    }}
-                  >
-                    清空经验
-                  </button>
-                )}
+                {memorySnapshot &&
+                  (memorySnapshot.learned_apps.length > 0 ||
+                    (memorySnapshot.frequent_apps?.length ?? 0) > 0 ||
+                    (memorySnapshot.frequent_sites?.length ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      className="sd-btn-danger-link"
+                      onClick={() => {
+                        onForgetMemory(undefined, true);
+                        setExpandedMemApp(null);
+                        setMemoryMsg("已清空全部使用习惯与软件经验记忆（不影响本机软件盘点）。");
+                      }}
+                    >
+                      清空习惯与经验
+                    </button>
+                  )}
               </div>
             </div>
-            <div className="sd-hint">
-              {memorySnapshot
-                ? `已认识 ${memorySnapshot.apps_count} 个软件 · ${memorySnapshot.drives.length} 个磁盘（${
-                    memorySnapshot.drives.slice(0, 4).join("、") || "扫描中"
-                  }）· ${memorySnapshot.folders_count} 个常用目录 · 积累 ${
-                    memorySnapshot.learned_apps.length
-                  } 个软件的实操经验`
-                : "连接大脑后自动加载本机软件、磁盘目录与跨会话软件经验（不含密码与正文内容）。"}
+
+            {/* System 1: Machine Inventory & Change Tracking */}
+            <div className="sd-row-col sd-list-item" style={{ gap: 4 }}>
+              <div className="sd-list-head">
+                <strong>💻 系统 1 · 本机资产与近期变化</strong>
+                <span className="sd-muted">
+                  闲时每 {memorySnapshot?.auto_refresh_hours ?? 3.5} 小时自动后台巡检
+                </span>
+              </div>
+              <div className="sd-hint">
+                {memorySnapshot
+                  ? `已盘点 ${memorySnapshot.apps_count} 个本机软件（含中文数字/谐音模糊匹配）· ${
+                      memorySnapshot.bookmarks_count ?? 0
+                    } 条浏览器备用收藏夹 · ${memorySnapshot.drives.length} 个磁盘（${
+                      memorySnapshot.drives.slice(0, 4).join("、") || "扫描中"
+                    }）· ${memorySnapshot.folders_count} 个常用目录`
+                  : "连接大脑后自动盘点本机已装软件、浏览器备用收藏夹与磁盘目录（收藏夹仅在本地无软件时按需检索，不占额度）。"}
+              </div>
+              {memorySnapshot &&
+                ((memorySnapshot.recent_added_apps?.length ?? 0) > 0 ||
+                  (memorySnapshot.recent_removed_apps?.length ?? 0) > 0) && (
+                  <div className="sd-hint">
+                    近期软件变化：
+                    {(memorySnapshot.recent_added_apps?.length ?? 0) > 0 &&
+                      `新装 ${memorySnapshot.recent_added_apps!.slice(0, 5).join("、")}`}
+                    {(memorySnapshot.recent_added_apps?.length ?? 0) > 0 &&
+                      (memorySnapshot.recent_removed_apps?.length ?? 0) > 0 &&
+                      "；"}
+                    {(memorySnapshot.recent_removed_apps?.length ?? 0) > 0 &&
+                      `卸载 ${memorySnapshot.recent_removed_apps!.slice(0, 5).join("、")}`}
+                  </div>
+                )}
             </div>
+
             {memoryMsg && <div className="sd-hint">{memoryMsg}</div>}
+
+            {/* System 2: Personal Habit & Usage Memory */}
+            <div className="sd-row-col sd-list-item" style={{ gap: 6 }}>
+              <div className="sd-list-head">
+                <strong>⭐ 系统 2 · 我的常用习惯与口语别名</strong>
+                <span className="sd-muted">
+                  {memorySnapshot
+                    ? `${memorySnapshot.frequent_apps?.length ?? 0} 常用软件 · ${
+                        memorySnapshot.frequent_sites?.length ?? 0
+                      } 常用网站`
+                    : "自动记录"}
+                </span>
+              </div>
+              {memorySnapshot &&
+              ((memorySnapshot.frequent_apps?.length ?? 0) > 0 ||
+                (memorySnapshot.frequent_sites?.length ?? 0) > 0) ? (
+                <div className="sd-row-col" style={{ gap: 4 }}>
+                  {(memorySnapshot.frequent_apps ?? []).slice(0, 8).map((item) => (
+                    <div key={`app:${item.name}`} className="sd-list-head">
+                      <span className="sd-hint" style={{ margin: 0 }}>
+                        <strong style={{ color: "inherit" }}>📱 {item.name}</strong>
+                        {` ×${item.use_count}次`}
+                        {item.aliases && item.aliases.length > 0
+                          ? `（你常说：${item.aliases.slice(0, 3).join(" / ")}）`
+                          : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className="sd-btn-danger-link"
+                        onClick={() => {
+                          onForgetMemory(item.name, false);
+                          setMemoryMsg(`已忘掉常用软件「${item.name}」的习惯记录。`);
+                        }}
+                      >
+                        忘掉
+                      </button>
+                    </div>
+                  ))}
+                  {(memorySnapshot.frequent_sites ?? []).slice(0, 5).map((item) => (
+                    <div key={`site:${item.name}`} className="sd-list-head">
+                      <span className="sd-hint" style={{ margin: 0 }}>
+                        <strong style={{ color: "inherit" }}>🌐 {item.name}</strong>
+                        {` ×${item.use_count}次`}
+                        {item.aliases && item.aliases.length > 0
+                          ? `（${item.aliases.slice(0, 2).join(" / ")}）`
+                          : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className="sd-btn-danger-link"
+                        onClick={() => {
+                          onForgetMemory(item.name, false);
+                          setMemoryMsg(`已忘掉常用网站「${item.name}」的习惯记录。`);
+                        }}
+                      >
+                        忘掉
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="sd-hint">
+                  每次你让我打开软件或网站，这里都会自动记住你最常用的目标和口语叫法（例如把「网龙九十九游」直接对应到「网龙99U」），下次开口秒定位；绝不记录密码与打字正文。
+                </div>
+              )}
+            </div>
+
             {memorySnapshot && memorySnapshot.learned_apps.length > 0 && (
               <div className="sd-routine-list">
                 {memorySnapshot.learned_apps.slice(0, 10).map((item) => {

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from .fuzzy_match import cn_numerals_to_arabic, fuzzy_score, normalize_entity, phonetic_fold
 
 CATALOG_FILE = "app-catalog.json"
 CREATE_NO_WINDOW = 0x08000000
@@ -174,7 +177,9 @@ class AppEntry:
 
 
 def _norm(text: str) -> str:
-    s = (text or "").strip().lower()
+    from .fuzzy_match import cn_numerals_to_arabic
+
+    s = cn_numerals_to_arabic((text or "").strip()).lower()
     for suf in (".exe", ".lnk", ".app"):
         s = s.removesuffix(suf)
     return " ".join(s.split())
@@ -270,6 +275,117 @@ def _scan_windows_registry_app_paths() -> list[AppEntry]:
     return out
 
 
+_SKIP_EXE_STEMS = ("unins", "uninstall", "setup", "install", "update", "updater", "crash", "helper", "service", "daemon")
+
+
+def _extract_exe_from_uninstall(display_icon: str, install_loc: str, display_name: str) -> str | None:
+    """Resolve a launchable main .exe from Windows Uninstall registry metadata."""
+    raw = (display_icon or "").strip()
+    if raw:
+        if "," in raw and not raw.lower().endswith(".exe"):
+            raw = raw.rsplit(",", 1)[0].strip()
+        raw = raw.strip().strip('"')
+        if raw.lower().endswith(".exe"):
+            p = Path(raw)
+            if p.is_file() and not p.stem.lower().startswith(_SKIP_EXE_STEMS):
+                return str(p)
+    loc = (install_loc or "").strip().strip('"')
+    if loc:
+        folder = Path(loc)
+        if folder.is_dir():
+            try:
+                exes = [
+                    p
+                    for p in folder.iterdir()
+                    if p.is_file()
+                    and p.suffix.lower() == ".exe"
+                    and not p.stem.lower().startswith(_SKIP_EXE_STEMS)
+                ]
+                if exes:
+                    from .fuzzy_match import fuzzy_score
+
+                    exes.sort(key=lambda p: (-fuzzy_score(display_name, p.stem), len(p.stem)))
+                    return str(exes[0])
+            except OSError:
+                pass
+    return None
+
+
+def _scan_windows_uninstall_registry() -> list[AppEntry]:
+    """Scan HKLM / WOW6432Node / HKCU Uninstall keys to discover ALL installed desktop apps
+    (including apps installed on D:/E: drives or without Start Menu shortcuts, e.g. 网龙99U)."""
+    if sys.platform != "win32":
+        return []
+    out: list[AppEntry] = []
+    try:
+        import winreg  # type: ignore[import-not-found]
+    except Exception:
+        return out
+    locations = (
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    )
+    seen: set[str] = set()
+    for hive, subkey in locations:
+        try:
+            with winreg.OpenKey(hive, subkey) as root:
+                idx = 0
+                while idx < 1024:
+                    try:
+                        key_name = winreg.EnumKey(root, idx)
+                    except OSError:
+                        break
+                    idx += 1
+                    try:
+                        with winreg.OpenKey(root, key_name) as app_key:
+                            try:
+                                disp, _ = winreg.QueryValueEx(app_key, "DisplayName")
+                            except OSError:
+                                continue
+                            name = str(disp or "").strip()
+                            low = name.lower()
+                            if (
+                                not name
+                                or len(name) > 80
+                                or any(skip in low for skip in ("uninstall", "redistributable", "runtime", "sdk", "driver", "update for", "hotfix"))
+                                or "卸载" in name
+                            ):
+                                continue
+                            try:
+                                sys_comp, _ = winreg.QueryValueEx(app_key, "SystemComponent")
+                                if int(sys_comp or 0) == 1:
+                                    continue
+                            except OSError:
+                                pass
+                            nkey = _norm(name)
+                            if not nkey or nkey in seen:
+                                continue
+                            try:
+                                icon, _ = winreg.QueryValueEx(app_key, "DisplayIcon")
+                            except OSError:
+                                icon = ""
+                            try:
+                                loc, _ = winreg.QueryValueEx(app_key, "InstallLocation")
+                            except OSError:
+                                loc = ""
+                            exe = _extract_exe_from_uninstall(str(icon or ""), str(loc or ""), name)
+                            if not exe:
+                                continue
+                            seen.add(nkey)
+                            stem = Path(exe).stem
+                            extra_aliases = list(_SYNONYM_MAP.get(low, ()))
+                            if stem and _norm(stem) != nkey:
+                                extra_aliases.append(stem)
+                            aliases = tuple(dict.fromkeys(a for a in extra_aliases if a and a.lower() != low))
+                            out.append(AppEntry(name, exe, "exe", aliases))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return out
+
+
 def _scan_windows_shortcuts() -> list[AppEntry]:
     if sys.platform != "win32":
         return []
@@ -279,6 +395,11 @@ def _scan_windows_shortcuts() -> list[AppEntry]:
         for p in (os.environ.get("APPDATA"), os.environ.get("ProgramData"))
         if p
     ]
+    if os.environ.get("APPDATA"):
+        dirs.insert(
+            0,
+            Path(os.environ["APPDATA"]) / "Microsoft" / "Internet Explorer" / "Quick Launch" / "User Pinned" / "TaskBar",
+        )
     for env_key in ("USERPROFILE", "PUBLIC"):
         base = os.environ.get(env_key)
         if base:
@@ -344,12 +465,14 @@ def _scan_windows_start_apps() -> list[AppEntry]:
 
 
 def scan_local_windows_apps() -> list[AppEntry]:
-    """Collect a deduplicated mirror of installed Windows apps (built-ins + Registry + Shortcuts + Store)."""
+    """Collect a deduplicated mirror of ALL installed Windows apps
+    (built-ins + Taskbar/Desktop/Start Menu shortcuts + Uninstall Registry + App Paths + Store)."""
     merged: dict[str, AppEntry] = {}
     for entry in (
         _builtin_windows_entries()
-        + _scan_windows_registry_app_paths()
         + _scan_windows_shortcuts()
+        + _scan_windows_uninstall_registry()
+        + _scan_windows_registry_app_paths()
         + _scan_windows_start_apps()
     ):
         key = _norm(entry.name)
@@ -358,18 +481,42 @@ def scan_local_windows_apps() -> list[AppEntry]:
         if key not in merged:
             merged[key] = entry
         else:
-            # Prefer StartApps AUMID or explicit full exe path over bare exe name for Store apps.
             existing = merged[key]
             all_aliases = tuple(dict.fromkeys((*existing.aliases, *entry.aliases)))
-            if existing.kind == "exe" and not Path(existing.target).is_absolute() and entry.kind in {"aumid", "lnk"}:
+            if existing.kind == "exe" and not Path(existing.target).is_absolute() and entry.kind in {"aumid", "lnk", "exe"}:
                 merged[key] = AppEntry(existing.name, entry.target, entry.kind, all_aliases)
             else:
                 merged[key] = AppEntry(existing.name, existing.target, existing.kind, all_aliases)
     return list(merged.values())
 
 
+_OPEN_PREFIX_RE = re.compile(
+    r"^(?:请|麻烦|帮我|给我|我要|我想|先|现在|立刻|马上|快|把|把我的)?\s*"
+    r"(?:打开|启动|运行|开启|切到|切换到|调出|点开|进入|去|上|看看|找一下|打开一下|启动一下|"
+    r"open|launch|start|run|switch\s+to|go\s+to)\s*(?:一下|下|这个|那个|我的|电脑里的|本地的|软件|应用)?\s*",
+    re.I,
+)
+_OPEN_SUFFIX_RE = re.compile(
+    r"\s*(?:这个软件|这个应用|软件|应用|客户端|程序|网页|网站|页面|吧|啊|呀|一下|看看|谢谢|了|呢)+$",
+    re.I,
+)
+
+
+def extract_target_phrase(user_text: str) -> str:
+    """Extract the target app/site phrase from a natural Chinese/English spoken command."""
+    s = (user_text or "").strip().strip("，。！？,.!?\"'「」『』 ")
+    if not s:
+        return ""
+    # If the user gave a multi-clause instruction like "打开网龙九十九游，然后点登录", focus on the first clause.
+    first_clause = re.split(r"[，,。；;！!？?\n]|(?:然后|并且|再帮我|再把|并)", s, maxsplit=1)[0].strip()
+    candidate = first_clause or s
+    stripped = _OPEN_PREFIX_RE.sub("", candidate).strip()
+    stripped = _OPEN_SUFFIX_RE.sub("", stripped).strip()
+    return stripped or candidate
+
+
 class AppCatalog:
-    """In-memory + disk-cached mirror of local Windows apps and capabilities."""
+    """In-memory + disk-cached mirror of local Windows apps, capabilities, and recent changes."""
 
     def __init__(self, path: str | Path, *, entries: list[AppEntry] | None = None):
         self.path = Path(path).expanduser()
@@ -377,6 +524,7 @@ class AppCatalog:
         self._entries: list[AppEntry] = list(entries) if entries is not None else []
         self._refreshed_at: float = 0.0
         self._refreshing: bool = False
+        self._recent_changes: dict[str, Any] = {"added": [], "removed": [], "changed_at": 0.0}
         if entries is None:
             self._load_initial()
 
@@ -386,32 +534,77 @@ class AppCatalog:
 
     def _load_initial(self) -> None:
         loaded: list[AppEntry] = []
+        recent_changes: dict[str, Any] = {"added": [], "removed": [], "changed_at": 0.0}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
-            for item in raw.get("apps", []) if isinstance(raw, dict) else []:
-                if isinstance(item, dict):
-                    ent = AppEntry.from_dict(item)
-                    if ent is not None:
-                        loaded.append(ent)
-            self._refreshed_at = float(raw.get("updated_at") or 0.0) if isinstance(raw, dict) else 0.0
+            if isinstance(raw, dict):
+                for item in raw.get("apps", []):
+                    if isinstance(item, dict):
+                        ent = AppEntry.from_dict(item)
+                        if ent is not None:
+                            loaded.append(ent)
+                self._refreshed_at = float(raw.get("updated_at") or 0.0)
+                rc = raw.get("recent_changes")
+                if isinstance(rc, dict):
+                    recent_changes = {
+                        "added": [str(x)[:80] for x in (rc.get("added") or [])[:20] if str(x).strip()],
+                        "removed": [str(x)[:80] for x in (rc.get("removed") or [])[:20] if str(x).strip()],
+                        "changed_at": float(rc.get("changed_at") or 0.0),
+                    }
         except Exception:
             loaded = []
         if not loaded and sys.platform == "win32":
             loaded = _builtin_windows_entries()
         with self._lock:
             self._entries = loaded
+            self._recent_changes = recent_changes
 
     def entries(self) -> list[AppEntry]:
         with self._lock:
             return list(self._entries)
 
+    def refreshed_at(self) -> float:
+        with self._lock:
+            return self._refreshed_at
+
+    def recent_changes(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "added": list(self._recent_changes.get("added") or []),
+                "removed": list(self._recent_changes.get("removed") or []),
+                "changed_at": float(self._recent_changes.get("changed_at") or 0.0),
+            }
+
+    def apply_scanned(self, scanned: list[AppEntry], *, save: bool = True) -> dict[str, Any]:
+        """Update the catalog with a freshly scanned list and compute added/removed app diffs."""
+        now = time.time()
+        with self._lock:
+            prev_by_key = {_norm(e.name): e.name for e in self._entries if _norm(e.name)}
+            next_by_key = {_norm(e.name): e.name for e in scanned if _norm(e.name)}
+            had_prior = bool(prev_by_key) and self._refreshed_at > 0.0
+            added = sorted(next_by_key[k] for k in (next_by_key.keys() - prev_by_key.keys())) if had_prior else []
+            removed = sorted(prev_by_key[k] for k in (prev_by_key.keys() - next_by_key.keys())) if had_prior else []
+            self._entries = list(scanned)
+            self._refreshed_at = now
+            if added or removed:
+                self._recent_changes = {
+                    "added": added[:20],
+                    "removed": removed[:20],
+                    "changed_at": round(now, 1),
+                }
+            rc_copy = {
+                "added": list(self._recent_changes.get("added") or []),
+                "removed": list(self._recent_changes.get("removed") or []),
+                "changed_at": float(self._recent_changes.get("changed_at") or 0.0),
+            }
+        if save:
+            self._save(scanned, rc_copy)
+        return {"added": added[:20], "removed": removed[:20], "total": len(scanned)}
+
     def refresh_sync(self) -> list[AppEntry]:
         scanned = scan_local_windows_apps() if sys.platform == "win32" else []
         if scanned:
-            with self._lock:
-                self._entries = scanned
-                self._refreshed_at = time.time()
-            self._save(scanned)
+            self.apply_scanned(scanned, save=True)
         return self.entries()
 
     def refresh_async(self, *, min_interval_s: float = 120.0) -> None:
@@ -431,16 +624,18 @@ class AppCatalog:
 
         threading.Thread(target=_worker, name="voxpilot-app-catalog", daemon=True).start()
 
-    def _save(self, entries: list[AppEntry]) -> None:
+    def _save(self, entries: list[AppEntry], recent_changes: dict[str, Any] | None = None) -> None:
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+            rc = recent_changes if recent_changes is not None else self.recent_changes()
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     json.dump(
                         {
-                            "version": 1,
+                            "version": 2,
                             "updated_at": round(time.time(), 1),
+                            "recent_changes": rc,
                             "apps": [e.to_dict() for e in entries],
                         },
                         fh,
@@ -507,53 +702,131 @@ class AppCatalog:
                 return label, None
         return None
 
-    def resolve(self, query: str) -> AppEntry | None:
+    def resolve(self, query: str, *, habit_store: Any = None) -> AppEntry | None:
         q = _norm(query)
         if not q:
             return None
-        # Generic browser request -> ALWAYS resolve strictly to the user's single default browser!
+        items = self.entries()
+
+        # 0. System 2 Habit Memory instant alias recall (e.g. "网龙九十九游" -> "网龙99U").
+        if habit_store is not None:
+            try:
+                aliased = habit_store.lookup_app_alias(query)
+                if aliased:
+                    an = _norm(aliased)
+                    for ent in items:
+                        if _norm(ent.name) == an:
+                            return ent
+            except Exception:
+                pass
+
+        # 1. Generic browser request -> ALWAYS resolve strictly to the user's single default browser!
         if q in BROWSER_GENERIC_TERMS:
             return self.default_browser_entry()
         terms = {q}
         if q in _SYNONYM_MAP:
             terms.update(_norm(t) for t in _SYNONYM_MAP[q])
 
-        items = self.entries()
-        # 1. Exact match on display name or alias.
+        # 2. Exact match on display name or alias (with Chinese->Arabic numeral normalization).
         for ent in items:
             keys = {_norm(ent.name), *(_norm(a) for a in ent.aliases)}
             if terms & keys:
                 return ent
-        # 2. App-List-First semantic category match (e.g. '邮箱' -> Outlook / Foxmail / 网易邮箱大师).
+        # 2b. Exact phonetic-folded match (e.g. "网龙99游" / "网龙九十九游" == "网龙99u").
+        qf = phonetic_fold(query)
+        if qf:
+            for ent in items:
+                fkeys = {phonetic_fold(ent.name), *(phonetic_fold(a) for a in ent.aliases)}
+                if qf in fkeys:
+                    return ent
+        # 3. App-List-First semantic category match (e.g. '邮箱' -> Outlook / Foxmail / 网易邮箱大师).
         cat = self.resolve_category(q)
         if cat is not None and cat[1] is not None:
             return cat[1]
-        # 3. Prefix or substring match (prefer shortest display name to avoid wrong helper tools).
-        substring_hits: list[tuple[int, AppEntry]] = []
+        # 4. Prefix or substring match (prefer habit-familiar & shortest display name).
+        substring_hits: list[tuple[int, int, AppEntry]] = []
         for ent in items:
             keys = [_norm(ent.name), *(_norm(a) for a in ent.aliases)]
             for k in keys:
-                if any(t and (t in k or k in t) for t in terms):
-                    substring_hits.append((len(ent.name), ent))
+                if any(t and len(t) >= 2 and len(k) >= 2 and (t in k or k in t) for t in terms):
+                    uses = 0
+                    if habit_store is not None:
+                        try:
+                            uses = int(habit_store.app_use_count(ent.name) or 0)
+                        except Exception:
+                            uses = 0
+                    substring_hits.append((-uses, len(ent.name), ent))
                     break
         if substring_hits:
-            substring_hits.sort(key=lambda pair: pair[0])
-            return substring_hits[0][1]
-        # 4. Direct executable on PATH (safe bare names only).
+            substring_hits.sort(key=lambda triple: (triple[0], triple[1]))
+            return substring_hits[0][2]
+
+        # 5. Chinese-aware numeral + phonetic fuzzy match across ALL installed apps.
+        nq = normalize_entity(query)
+        if len(nq) >= 2:
+            best_fuzzy: tuple[float, float, int, AppEntry] | None = None
+            for ent in items:
+                raw_score = max(
+                    (fuzzy_score(query, cand) for cand in (ent.name, *ent.aliases) if cand),
+                    default=0.0,
+                )
+                if raw_score < 0.72:
+                    continue
+                boost = 0.0
+                if habit_store is not None:
+                    try:
+                        uses = int(habit_store.app_use_count(ent.name) or 0)
+                        boost = min(0.06, 0.015 * uses)
+                    except Exception:
+                        boost = 0.0
+                total_score = raw_score + boost
+                cand_tuple = (total_score, raw_score, -len(ent.name), ent)
+                if best_fuzzy is None or cand_tuple[:3] > best_fuzzy[:3]:
+                    best_fuzzy = cand_tuple
+            if best_fuzzy is not None:
+                return best_fuzzy[3]
+
+        # 6. Direct executable on PATH (safe bare names only).
         if all(ch.isalnum() or ch in "._-" for ch in query.strip()):
             resolved = shutil.which(query.strip()) or shutil.which(query.strip() + ".exe")
             if resolved:
                 return AppEntry(Path(resolved).stem, resolved, "exe")
         return None
 
-    def request_resolution_hint(self, user_text: str) -> str | None:
-        """Build an explicit App-List-First routing hint for the planner/live model based on user_text."""
+    def request_resolution_hint(
+        self,
+        user_text: str,
+        *,
+        habit_store: Any = None,
+        bookmark_index: Any = None,
+    ) -> str | None:
+        """Build a 3-tier routing hint: Tier-0 Habit Memory -> Tier-1 Local Apps (fuzzy) -> Tier-2 Bookmarks."""
         text = (user_text or "").strip()
         if not text:
             return None
         low = text.lower()
+        phrase = extract_target_phrase(text)
         def_browser = self.default_browser_entry()
         browser_name = def_browser.name if def_browser is not None else "Microsoft Edge"
+
+        # Tier 0: System 2 Habit Memory instant recall (remembered frequently used apps & spoken aliases).
+        if habit_store is not None:
+            try:
+                recalled = habit_store.recall_target(phrase) or habit_store.recall_target(text)
+            except Exception:
+                recalled = None
+            if recalled is not None and recalled.kind == "app":
+                matched_ent = self.resolve(recalled.name, habit_store=None)
+                if matched_ent is not None:
+                    alias_note = f" (spoken alias matched {phrase!r})" if phrase and _norm(phrase) != _norm(matched_ent.name) else ""
+                    tactic_note = f" Typical usage: {', '.join(recalled.common_actions[:2])}." if recalled.common_actions else ""
+                    return (
+                        f"USER HABIT MEMORY (INSTANT RECALL): The user frequently uses local app {matched_ent.name!r} "
+                        f"(used {recalled.use_count}x{alias_note}). Launch it IMMEDIATELY via open \"{matched_ent.name}\" — "
+                        f"DO NOT hunt or search the web.{tactic_note}"
+                    )
+
+        # Tier 1a: Generic browser request -> single Windows default browser.
         if any(term in low for term in ("浏览器", "browser")) and not any(
             spec in low for spec in ("chrome", "谷歌", "firefox", "火狐", "edge", "brave")
         ):
@@ -561,6 +834,8 @@ class AppCatalog:
                 f"APP-LIST-FIRST RULE (Browser): The user's single default browser is {browser_name!r}. "
                 f'Use open "{browser_name}" ONCE. NEVER launch Google Chrome and Microsoft Edge together or open a second browser.'
             )
+
+        # Tier 1b: Semantic category (邮箱/音乐/笔记/网盘) -> check local installed apps FIRST.
         cat = self.resolve_category(text)
         if cat is not None:
             label, matched = cat
@@ -573,8 +848,8 @@ class AppCatalog:
                 f"APP-LIST-FIRST RULE ({label}): Checked the user's installed App List — NO local {label} app is installed. "
                 f'Fall back to the web version using ONLY the single default browser via open "{browser_name}" (NEVER launch two browsers).'
             )
-        # Check EVERY installed app in the user's App List against user_text so local apps
-        # ALWAYS take priority over searching the web!
+
+        # Tier 1c: Exact normalized substring match against EVERY installed local app.
         norm_text = _norm(text)
         best_match: tuple[int, AppEntry] | None = None
         for ent in self.entries():
@@ -592,34 +867,76 @@ class AppCatalog:
                 f"APP-LIST-FIRST MATCH: Local app {ent.name!r} IS installed in the user's App List. "
                 f'Launch it directly via open "{ent.name}" FIRST — DO NOT search for it in a web browser.'
             )
+
+        # Tier 1d: Chinese numeral + phonetic fuzzy match on the extracted phrase (e.g. "网龙九十九游" -> "网龙99U").
+        if phrase and len(normalize_entity(phrase)) >= 2 and _norm(phrase) not in BROWSER_GENERIC_TERMS:
+            fuzzy_ent = self.resolve(phrase, habit_store=habit_store)
+            if fuzzy_ent is not None and _norm(fuzzy_ent.name) not in BROWSER_GENERIC_TERMS:
+                return (
+                    f"APP-LIST-FIRST FUZZY MATCH: Local app {fuzzy_ent.name!r} IS installed on this PC "
+                    f"(fuzzy-matched spoken phrase {phrase!r}). Launch it directly via open \"{fuzzy_ent.name}\" FIRST — "
+                    "DO NOT search for it in a web browser."
+                )
+
+        # Tier 0 (Site): Habit Memory remembered frequent website (only after confirming NO local app matched).
+        if habit_store is not None:
+            try:
+                recalled_site = habit_store.recall_target(phrase, kind="site") or habit_store.recall_target(text, kind="site")
+            except Exception:
+                recalled_site = None
+            if recalled_site is not None and recalled_site.target:
+                return (
+                    f"USER HABIT MEMORY (FREQUENT SITE): No local desktop app matched {phrase!r}, "
+                    f"but the user frequently visits {recalled_site.name!r} ({recalled_site.target}, used {recalled_site.use_count}x). "
+                    f'Open the single default browser via open "{browser_name}" and navigate to {recalled_site.target}.'
+                )
+
+        # Tier 2: Browser Bookmarks on-demand fallback (ONLY when no local app matched; top 1-3 hits only).
+        if bookmark_index is not None and phrase and len(normalize_entity(phrase)) >= 2:
+            try:
+                bm_hits = bookmark_index.search(phrase, limit=3, min_score=0.72)
+            except Exception:
+                bm_hits = []
+            if bm_hits:
+                lines = [f"  - {bm.title}: {bm.url}" for bm, _score in bm_hits]
+                return (
+                    f"BOOKMARK FALLBACK (TIER-2): No local desktop app matched {phrase!r}. "
+                    f"Found matching local browser bookmark(s):\n" + "\n".join(lines) + "\n"
+                    f'Open ONLY the single default browser via open "{browser_name}" and navigate directly to the best matching URL.'
+                )
         return None
 
-    def launch(self, query: str) -> str | None:
-        """Launch an app from the cached mirror in < 1 ms lookup time. Returns None on success."""
-        entry = self.resolve(query)
+    def launch_resolved(self, query: str, *, habit_store: Any = None) -> tuple[str | None, AppEntry | None]:
+        """Launch an app from the cached mirror and return ``(error_or_None, resolved_AppEntry)``."""
+        entry = self.resolve(query, habit_store=habit_store)
         if entry is None:
-            return f"open_not_found: {query}"
+            return f"open_not_found: {query}", None
         try:
             if entry.kind in {"uri", "lnk"}:
                 os.startfile(entry.target)  # type: ignore[attr-defined]
-                return None
+                return None, entry
             if entry.kind == "aumid":
                 subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{entry.target}"])
-                return None
+                return None, entry
             if entry.kind == "exe":
                 resolved = entry.target if Path(entry.target).is_file() else (shutil.which(entry.target) or entry.target)
                 subprocess.Popen([resolved])
-                return None
+                return None, entry
         except Exception as exc:
             # Fallback: for calc.exe on locked-down Windows 11, try calculator: URI.
             if _norm(query) in {"计算器", "calculator", "calc"}:
                 try:
                     os.startfile("calculator:")  # type: ignore[attr-defined]
-                    return None
+                    return None, entry
                 except Exception:
                     pass
-            return f"open_failed: {type(exc).__name__}: {exc}"
-        return f"open_not_found: {query}"
+            return f"open_failed: {type(exc).__name__}: {exc}", entry
+        return f"open_not_found: {query}", entry
+
+    def launch(self, query: str, *, habit_store: Any = None) -> str | None:
+        """Launch an app from the cached mirror in < 1 ms lookup time. Returns None on success."""
+        err, _entry = self.launch_resolved(query, habit_store=habit_store)
+        return err
 
     def prompt_summary(self, max_apps: int = 90) -> str:
         """Compact capability + installed-app mirror string for model prompts."""

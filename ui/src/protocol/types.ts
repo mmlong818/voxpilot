@@ -249,11 +249,28 @@ export interface LearnedAppMemory {
   top_pitfalls?: string[];
 }
 
+export interface FrequentTargetItem {
+  name: string;
+  kind: "app" | "site";
+  target?: string;
+  use_count: number;
+  last_used_at?: number;
+  aliases?: string[];
+  common_actions?: string[];
+}
+
 export interface MemorySnapshot {
   apps_count: number;
+  bookmarks_count?: number;
   drives: string[];
   folders_count: number;
   refreshed_at?: number;
+  auto_refresh_hours?: number;
+  recent_added_apps?: string[];
+  recent_removed_apps?: string[];
+  changes_at?: number;
+  frequent_apps?: FrequentTargetItem[];
+  frequent_sites?: FrequentTargetItem[];
   learned_apps: LearnedAppMemory[];
 }
 
