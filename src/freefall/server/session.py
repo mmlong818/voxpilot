@@ -1663,10 +1663,13 @@ class Session:
         frame = self.ring.newest()
         if frame is None:
             return None
-        from ..act.ax import foreground_elements
+        try:
+            from ..act.ax import foreground_elements
 
-        els, _ = foreground_elements(frame.width, frame.height, frame.display, max_elements=80, time_budget_s=0.14)
-        return els or None
+            els, _ = foreground_elements(frame.width, frame.height, frame.display, max_elements=80, time_budget_s=0.14)
+            return els or None
+        except Exception:
+            return None
 
     async def live_start(self, provider=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend

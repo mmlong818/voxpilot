@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voxpilot"
-version = "0.3.23"
+version = "0.3.24"
 description = "VoxPilot — open-source voice & vision desktop control agent for Windows and macOS, inspired by OpenAI Skydive"
 readme = "README.md"
 license = { text = "MIT" }

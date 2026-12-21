@@ -171,10 +171,26 @@ def uia_role(control_type: int | str | None) -> str:
     return ""
 
 
+def _is_null_com(ptr) -> bool:
+    """True when `ptr` is None or a ctypes/comtypes NULL COM pointer (`bool(ptr) is False`).
+
+    In `comtypes`, COM methods like `GetFirstChildElement`, `GetNextSiblingElement`,
+    `GetParentElement`, and `GetCurrentPattern` return a typed NULL `POINTER(...)`
+    object where `ptr is None` is False, `bool(ptr)` is False, and accessing ANY
+    property or method raises `ValueError: NULL COM pointer access`.
+    """
+    if ptr is None:
+        return True
+    try:
+        return not bool(ptr)
+    except Exception:
+        return False
+
+
 def _uia_client():
     """Return a thread-local (IUIAutomation, UIAutomationClient module) pair, or None."""
     cached = getattr(_uia_tls, "client", None)
-    if cached is not None:
+    if cached is not None and not _is_null_com(cached[0]):
         return cached
     try:
         import comtypes
@@ -189,6 +205,8 @@ def _uia_client():
             _CLSID_CUIAUTOMATION,
             interface=uia_mod.IUIAutomation,
         )
+        if _is_null_com(client):
+            return None
         _uia_tls.client = (client, uia_mod)
         return _uia_tls.client
     except Exception:
@@ -196,12 +214,14 @@ def _uia_client():
 
 
 def _read_uia_rect(elem) -> tuple[float, float, float, float]:
-    rect = getattr(elem, "CurrentBoundingRectangle", None)
-    if rect is None:
-        rect = getattr(elem, "BoundingRectangle", None)
-    if rect is None:
+    if _is_null_com(elem):
         return 0.0, 0.0, 0.0, 0.0
     try:
+        rect = getattr(elem, "CurrentBoundingRectangle", None)
+        if rect is None:
+            rect = getattr(elem, "BoundingRectangle", None)
+        if rect is None:
+            return 0.0, 0.0, 0.0, 0.0
         if hasattr(rect, "left"):
             left, top, right, bottom = float(rect.left), float(rect.top), float(rect.right), float(rect.bottom)
         else:
@@ -213,15 +233,19 @@ def _read_uia_rect(elem) -> tuple[float, float, float, float]:
 
 def _read_uia_value(elem, uia_mod=None) -> str:
     """Read ValuePattern.CurrentValue when available. Never called on password fields."""
+    if _is_null_com(elem):
+        return ""
     try:
         getter = getattr(elem, "GetCurrentPattern", None)
         if getter is None:
             return ""
         pattern = getter(UIA_VALUE_PATTERN_ID)
-        if pattern is None:
+        if _is_null_com(pattern):
             return ""
         if uia_mod is not None and hasattr(pattern, "QueryInterface") and hasattr(uia_mod, "IUIAutomationValuePattern"):
             pattern = pattern.QueryInterface(uia_mod.IUIAutomationValuePattern)
+            if _is_null_com(pattern):
+                return ""
         val = getattr(pattern, "CurrentValue", None)
         return str(val) if isinstance(val, (str, int, float)) else ""
     except Exception:
@@ -229,6 +253,8 @@ def _read_uia_value(elem, uia_mod=None) -> str:
 
 
 def _describe_uia(elem, uia_mod=None) -> AXElement:
+    if _is_null_com(elem):
+        return AXElement()
     out = AXElement(ref=elem)
     try:
         ctype = getattr(elem, "CurrentControlType", None)
@@ -270,16 +296,21 @@ def _element_chain_uia(gx: float, gy: float, depth: int = 4, *, client=None, uia
         if pair is None:
             return _element_chain_uiautomation_pkg(gx, gy, depth)
         client, uia_mod = pair
+    if _is_null_com(client):
+        return []
     try:
         pt = wintypes.POINT(int(round(gx)), int(round(gy)))
         elem = client.ElementFromPoint(pt)
     except Exception:
         return []
-    if elem is None:
+    if _is_null_com(elem):
         return []
     chain = [_describe_uia(elem, uia_mod)]
-    walker = getattr(client, "ControlViewWalker", None)
-    if walker is None:
+    try:
+        walker = getattr(client, "ControlViewWalker", None)
+    except Exception:
+        walker = None
+    if _is_null_com(walker):
         return chain
     root = None
     try:
@@ -287,13 +318,15 @@ def _element_chain_uia(gx: float, gy: float, depth: int = 4, *, client=None, uia
         root = get_root() if callable(get_root) else None
     except Exception:
         root = None
+    if _is_null_com(root):
+        root = None
     cur = elem
     for _ in range(depth):
         try:
             parent = walker.GetParentElement(cur)
         except Exception:
             break
-        if parent is None:
+        if _is_null_com(parent):
             break
         if root is not None:
             try:
@@ -320,7 +353,7 @@ def _element_chain_uiautomation_pkg(gx: float, gy: float, depth: int = 4) -> lis
         ctrl = auto.ControlFromPoint(int(round(gx)), int(round(gy)))
     except Exception:
         return []
-    if ctrl is None:
+    if _is_null_com(ctrl):
         return []
     chain = [_describe_uia(ctrl)]
     cur = ctrl
@@ -329,7 +362,7 @@ def _element_chain_uiautomation_pkg(gx: float, gy: float, depth: int = 4) -> lis
             parent = cur.GetParentControl()
         except Exception:
             break
-        if parent is None:
+        if _is_null_com(parent):
             break
         described = _describe_uia(parent)
         if described.role == "Pane" and described.title.lower() == "desktop 1":
@@ -342,27 +375,32 @@ def _element_chain_uiautomation_pkg(gx: float, gy: float, depth: int = 4) -> lis
 
 
 def _query_pattern(elem, pattern_id: int, iface_name: str, uia_mod=None):
-    getter = getattr(elem, "GetCurrentPattern", None)
+    if _is_null_com(elem):
+        return None
+    try:
+        getter = getattr(elem, "GetCurrentPattern", None)
+    except Exception:
+        return None
     if getter is None:
         return None
     try:
         pat = getter(pattern_id)
     except Exception:
         return None
-    if pat is None:
+    if _is_null_com(pat):
         return None
     if uia_mod is not None and hasattr(pat, "QueryInterface") and hasattr(uia_mod, iface_name):
         try:
             pat = pat.QueryInterface(getattr(uia_mod, iface_name))
         except Exception:
-            pass
-    return pat
+            return None
+    return None if _is_null_com(pat) else pat
 
 
 def _press_uia(element: AXElement, *, uia_mod=None) -> bool:
     """Invoke/toggle/select/focus a Windows UI Automation element. True on success."""
     ref = element.ref
-    if ref is None:
+    if _is_null_com(ref):
         return False
     if uia_mod is None:
         pair = getattr(_uia_tls, "client", None)
@@ -374,7 +412,7 @@ def _press_uia(element: AXElement, *, uia_mod=None) -> bool:
         (UIA_SELECTION_ITEM_PATTERN_ID, "IUIAutomationSelectionItemPattern", "Select"),
     ):
         pat = _query_pattern(ref, pattern_id, iface_name, uia_mod)
-        method = getattr(pat, method_name, None) if pat is not None else None
+        method = getattr(pat, method_name, None) if not _is_null_com(pat) else None
         if callable(method):
             try:
                 method()
@@ -382,7 +420,7 @@ def _press_uia(element: AXElement, *, uia_mod=None) -> bool:
             except Exception:
                 pass
     pat = _query_pattern(ref, UIA_EXPAND_COLLAPSE_PATTERN_ID, "IUIAutomationExpandCollapsePattern", uia_mod)
-    if pat is not None:
+    if not _is_null_com(pat):
         expand = getattr(pat, "Expand", None)
         if callable(expand):
             try:
@@ -390,13 +428,13 @@ def _press_uia(element: AXElement, *, uia_mod=None) -> bool:
                 return True
             except Exception:
                 pass
-    set_focus = getattr(ref, "SetFocus", None)
-    if callable(set_focus):
-        try:
+    try:
+        set_focus = getattr(ref, "SetFocus", None)
+        if callable(set_focus):
             set_focus()
             return True
-        except Exception:
-            pass
+    except Exception:
+        pass
     return False
 
 
@@ -474,14 +512,14 @@ def _global_rect_to_frame(
 def _set_value_uia(element: AXElement, text: str, *, uia_mod=None) -> bool:
     """Set text directly via Windows UIA ValuePattern (background-safe, no mouse hijack)."""
     ref = element.ref
-    if ref is None:
+    if _is_null_com(ref):
         return False
     if uia_mod is None:
         pair = getattr(_uia_tls, "client", None)
         if pair is not None:
             uia_mod = pair[1]
     pat = _query_pattern(ref, UIA_VALUE_PATTERN_ID, "IUIAutomationValuePattern", uia_mod)
-    setter = getattr(pat, "SetValue", None) if pat is not None else None
+    setter = getattr(pat, "SetValue", None) if not _is_null_com(pat) else None
     if callable(setter):
         try:
             setter(str(text))
@@ -519,6 +557,34 @@ def _is_self_window_win32(hwnd: int) -> bool:
     return False
 
 
+def _target_foreground_hwnd_win32(skip_self: bool = True) -> int:
+    """Return the active foreground HWND, walking Z-order beneath VoxPilot's floating bar if needed."""
+    if sys.platform != "win32":
+        return 0
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        hwnd = int(user32.GetForegroundWindow() or 0)
+        if not hwnd or not skip_self or not _is_self_window_win32(hwnd):
+            return hwnd
+        # Walk Z-order below VoxPilot's floating pill to reach the real target app window.
+        nxt = int(user32.GetWindow(hwnd, 2) or 0)  # GW_HWNDNEXT = 2
+        seen = 0
+        while nxt and seen < 64:
+            seen += 1
+            if user32.IsWindowVisible(nxt) and not user32.IsIconic(nxt) and not _is_self_window_win32(nxt):
+                title_buf = ctypes.create_unicode_buffer(128)
+                if user32.GetWindowTextW(nxt, title_buf, 128):
+                    title = title_buf.value.strip().lower()
+                    if title and title not in {"program manager", "windows input experience"}:
+                        return nxt
+            nxt = int(user32.GetWindow(nxt, 2) or 0)
+        return 0
+    except Exception:
+        return 0
+
+
 def foreground_elements(
     frame_w: int,
     frame_h: int,
@@ -542,28 +608,31 @@ def foreground_elements(
         if pair is None:
             return [], []
         client, uia_mod = pair
+    if _is_null_com(client):
+        return [], []
     import time as _time
 
     deadline = _time.monotonic() + max(0.02, time_budget_s)
     root = None
     try:
         if sys.platform == "win32":
-            import ctypes
-
-            hwnd = ctypes.windll.user32.GetForegroundWindow()
-            if hwnd and skip_self and _is_self_window_win32(int(hwnd)):
+            hwnd = _target_foreground_hwnd_win32(skip_self=skip_self)
+            if not hwnd and skip_self:
                 return [], []
             if hwnd and hasattr(client, "ElementFromHandle"):
                 root = client.ElementFromHandle(hwnd)
-        if root is None and hasattr(client, "GetFocusedElement"):
+        if _is_null_com(root) and hasattr(client, "GetFocusedElement"):
             root = client.GetFocusedElement()
     except Exception:
         root = None
-    if root is None:
+    if _is_null_com(root):
         return [], []
 
-    walker = getattr(client, "ControlViewWalker", None)
-    if walker is None:
+    try:
+        walker = getattr(client, "ControlViewWalker", None)
+    except Exception:
+        walker = None
+    if _is_null_com(walker):
         return [], []
 
     elements: list[dict] = []
@@ -574,6 +643,8 @@ def foreground_elements(
 
     while queue and len(elements) < max_elements and visited < max_visit and _time.monotonic() < deadline:
         node = queue.pop(0)
+        if _is_null_com(node):
+            continue
         visited += 1
         try:
             is_offscreen = bool(getattr(node, "CurrentIsOffscreen", False))
@@ -615,7 +686,7 @@ def foreground_elements(
         try:
             child = walker.GetFirstChildElement(node)
             siblings = 0
-            while child is not None and siblings < 64 and visited + len(queue) < max_visit:
+            while not _is_null_com(child) and siblings < 64 and visited + len(queue) < max_visit:
                 queue.append(child)
                 siblings += 1
                 child = walker.GetNextSiblingElement(child)

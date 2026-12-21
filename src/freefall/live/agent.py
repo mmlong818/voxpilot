@@ -43,6 +43,7 @@ Tools:
     open "AppName"     wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); VoxPilot locates it. A ref from find (@t1) also works. Never write pixel coordinates for clicks.
   For scrolling a webpage or document, ALWAYS prefer `scroll down` / `scroll up` (or `scroll down 5` / `press pagedown`) directly — it works reliably on any page without needing a named UI element.
+  To go to a website in a browser: either call `act(["press {"ctrl" if sys.platform == "win32" else "cmd"}+l", "type \"bilibili.com\"", "press enter"])` or `act(["open \"https://bilibili.com\""])` directly — faster and more reliable than clicking the address bar.
   APP-LIST-FIRST RULE: When the user asks to open an app or service (e.g. 浏览器, 邮箱/邮件, 音乐, 微信, 计算器), ALWAYS check the Local Installed Apps list below FIRST and call `act(["open \"AppName\""])` directly. Only open the user's single Default Browser for a web version if no matching local app is installed. NEVER launch two different browsers (never open Chrome and Edge together).
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.

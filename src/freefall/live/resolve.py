@@ -21,8 +21,11 @@ from ..commands import POINTER, Command, parse_line
 from ..providers.base import Message
 from ..types import Frame
 
-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
-BUTTON_ROLES = {"AXButton", "AXMenuButton", "AXPopUpButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXTab", "AXMenuItem"}
+TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXEdit"}
+BUTTON_ROLES = {
+    "AXButton", "AXMenuButton", "AXPopUpButton", "AXLink", "AXHyperlink",
+    "AXCheckBox", "AXRadioButton", "AXTab", "AXTabItem", "AXMenuItem", "AXSplitButton",
+}
 ROLE_WORDS: dict[str, set[str]] = {
     "field": TEXT_ROLES,
     "box": TEXT_ROLES,
@@ -30,11 +33,21 @@ ROLE_WORDS: dict[str, set[str]] = {
     "textbox": TEXT_ROLES,
     "searchbox": TEXT_ROLES,
     "bar": TEXT_ROLES,
+    "address": TEXT_ROLES,
+    "输入框": TEXT_ROLES,
+    "搜索框": TEXT_ROLES,
+    "地址栏": TEXT_ROLES,
+    "文本框": TEXT_ROLES,
     "button": BUTTON_ROLES,
-    "link": {"AXLink"},
+    "按钮": BUTTON_ROLES,
+    "link": {"AXLink", "AXHyperlink"},
+    "链接": {"AXLink", "AXHyperlink"},
     "checkbox": {"AXCheckBox"},
-    "tab": {"AXTab", "AXRadioButton"},
+    "tab": {"AXTab", "AXTabItem", "AXRadioButton"},
+    "标签": {"AXTab", "AXTabItem"},
+    "标签页": {"AXTab", "AXTabItem"},
     "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
+    "菜单": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
 }
 ORDINALS = {
     "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
@@ -42,13 +55,20 @@ ORDINALS = {
     "last": -1,
 }
 STOP = {"the", "a", "an", "on", "in", "of", "to", "at", "for", "please", "that", "this", "it", "one", "item", "element", "named", "called", "labeled", "with", "list", "page", "screen", "window", "click", "open", "press", "tap"}
-INTERACTIVE = TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+INTERACTIVE = TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText", "AXListItem", "AXTreeItem"}
 
 
 def words(text: str) -> list[str]:
     out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
-        out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    for w in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]+", text.lower()):
+        if w.isascii():
+            out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+        else:
+            out.append(w)
+            # Also add 2-char CJK bigrams so "地址栏" matches Windows Edge's "地址和搜索栏".
+            if len(w) > 2:
+                for i in range(len(w) - 1):
+                    out.append(w[i : i + 2])
     return out
 
 
@@ -80,7 +100,11 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
-        hit = sum(1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2))
+        hit = sum(
+            1
+            for w in target_words
+            if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) >= 2)
+        )
         s = hit / len(target_words)
     role = c.get("role", "")
     if roles:
@@ -102,6 +126,9 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     for t in toks:
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
+    for rw, rset in ROLE_WORDS.items():
+        if not rw.isascii() and rw in target:
+            roles = (roles or set()) | rset
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
@@ -241,7 +268,12 @@ class Resolver:
         deadline = t0 + wait_s
         cands: list[dict] | None = None
         while self.ax_query is not None:
-            cands = await self.ax_query()
+            try:
+                cands = await self.ax_query()
+            except Exception:
+                # Never let an OS accessibility/COM glitch block visual grounding fallback.
+                cands = None
+                break
             if cands is None:  # client cannot answer AX queries
                 break
             m = match_ax(target, cands)
