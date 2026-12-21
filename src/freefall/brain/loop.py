@@ -103,6 +103,7 @@ class RunResult:
     timings: list[ActionTiming] = field(default_factory=list)
     error: str | None = None
     verified_p: float | None = None  # step_done probability when the model said done
+    evidence_receipt: str = ""  # NOCA Control #5 auditable completion evidence summary
 
 
 class Printer:
@@ -212,6 +213,9 @@ class Brain:
         self._loop_guard_reason: str | None = None
         self._recoveries: int = 0
         self._current_turn: int = 0
+        # NOCA Controls #3 & #5: in-flight reconciliation ledger for irreversible actions.
+        self._inflight_ledger: list[dict] = []
+        self._reconciled_seq: int = 0
 
     def _emit_progress(
         self,
@@ -375,6 +379,44 @@ class Brain:
         return Command("el_point", {"el": n, "element": el, "table": table.table, "label": label}, line, cmd.index,
                        source=cmd.as_written)
 
+    _PRE_DISPATCH_BLOCK_PREFIXES = (
+        "stale_target",
+        "observation_stale",
+        "user_took_control",
+        "app_cage_blocked",
+        "elevated_window",
+        "dry_run_only",
+        "guide_mode",
+        "background_uia_unsupported",
+        "reconciliation_required",
+    )
+
+    def _is_irreversible_action(self, cmd: Command, verdict: Verdict) -> bool:
+        """True for actions that may cause real external or irreversible side effects (NOCA Control #3)."""
+        if cmd.verb not in MUTATING:
+            return False
+        if verdict.action == "confirm":
+            return True
+        if verdict.risk is not None and verdict.risk >= 0.5:
+            return True
+        from ..decide.local import risky
+
+        if risky(cmd.as_written):
+            return True
+        el = cmd.args.get("element")
+        if isinstance(el, dict):
+            label = " ".join(str(el.get(k) or "") for k in ("name", "title", "value", "role"))
+            if risky(label):
+                return True
+        if cmd.verb == "press":
+            keys = {str(k).lower() for k in cmd.args.get("keys", ())}
+            if (keys & {"return", "enter", "delete", "backspace"}) and risky(getattr(self, "task", "")):
+                return True
+        return False
+
+    def _uncertain_actions(self) -> list[dict]:
+        return [e for e in self._inflight_ledger if e.get("status") == "uncertain"]
+
     async def _dispatch(self, cmd: Command, timing: ActionTiming, frame: Frame, assessment: asyncio.Task | None = None) -> None:
         if self.killswitch.stopped or self.interrupted.is_set():
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
@@ -387,6 +429,7 @@ class Brain:
         self._showed = True
         if cmd.verb == "inspect":
             self._inspected = True
+            self._reconciled_seq = max(self._reconciled_seq, frame.seq)
         cmd = self._snap(cmd)
         if cmd.verb == "point":
             if assessment is not None:
@@ -426,7 +469,69 @@ class Brain:
             self.confirmed.append(f"{cmd.as_written} (skipped: stopped)")
             self._finish_timing(timing)
             return
-        res = await self.executor.execute(cmd, frame)
+
+        # NOCA Control #3: Refuse blind replay of an irreversible action whose prior
+        # execution outcome is still uncertain until a fresher observation is inspected.
+        if not self.cfg.dry_run and cmd.verb in MUTATING:
+            for u in self._uncertain_actions():
+                if u["cmd"] == cmd.as_written and frame.seq <= u["frame_seq"] and self._reconciled_seq <= u["frame_seq"]:
+                    err = "reconciliation_required: 不可逆操作结果未确认，禁止盲目重复执行，请先核对最新屏幕"
+                    timing.dispatched_t = self.clock.now()
+                    timing.extra["error"] = err
+                    self.confirmed.append(f"{cmd.as_written} (blocked: {err})")
+                    self.feedback.append(
+                        f"RECONCILIATION REQUIRED: Blocked blind replay of {cmd.as_written!r}. "
+                        "Inspect a newer screenshot first to confirm whether the earlier attempt already took effect, "
+                        "or inform the user via say."
+                    )
+                    self._log("reconciliation_blocked", cmd=cmd.as_written, entry_id=u["id"])
+                    self._finish_timing(timing)
+                    return
+
+        ledger_entry: dict | None = None
+        if not self.cfg.dry_run and self._is_irreversible_action(cmd, verdict):
+            ledger_entry = {
+                "id": len(self._inflight_ledger) + 1,
+                "turn": timing.turn,
+                "cmd": cmd.as_written,
+                "status": "in_flight",
+                "frame_seq": frame.seq,
+                "started_t": self.clock.now(),
+            }
+            self._inflight_ledger.append(ledger_entry)
+
+        try:
+            res = await self.executor.execute(cmd, frame)
+        except BaseException:
+            if ledger_entry is not None:
+                ledger_entry["status"] = "uncertain"
+                ledger_entry["error"] = "interrupted_in_flight"
+                self._log("inflight_uncertain", entry=dict(ledger_entry))
+            raise
+
+        if ledger_entry is not None:
+            if res.error is None:
+                ledger_entry["status"] = "dispatched"
+                ledger_entry["posted_t"] = res.posted_t
+            else:
+                err_s = str(res.error)
+                clean_pre_dispatch = (
+                    err_s.startswith(self._PRE_DISPATCH_BLOCK_PREFIXES)
+                    and not getattr(res, "injected", False)
+                    and res.posted_t is None
+                )
+                if clean_pre_dispatch:
+                    ledger_entry["status"] = "aborted_pre_dispatch"
+                else:
+                    ledger_entry["status"] = "uncertain"
+                    ledger_entry["error"] = err_s
+                    self.feedback.append(
+                        f"RECONCILIATION REQUIRED (Irreversible Action In-Flight): {cmd.as_written!r} ended with "
+                        f"an uncertain outcome ({err_s}). Do NOT blindly repeat/replay it! First inspect the latest "
+                        "screenshot to verify whether it already took effect, or ask the user via say."
+                    )
+                    self._log("inflight_uncertain", entry=dict(ledger_entry))
+
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
@@ -948,11 +1053,45 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def _build_evidence_receipt(self, result: RunResult, turns: int) -> str:
+        """Build a concise auditable completion receipt (NOCA Control #5)."""
+        frame = self.ring.newest()
+        acted_n = sum(
+            1
+            for t in self.timings
+            if not t.extra.get("error")
+            and t.extra.get("verdict") != "deny"
+            and t.command.split(" ", 1)[0] in MUTATING
+        )
+        parts = [f"共 {max(1, turns)} 轮"]
+        if acted_n:
+            parts.append(f"执行 {acted_n} 步操作")
+        if frame is not None:
+            fg = frame.meta.get("fg_window") if isinstance(frame.meta, dict) else None
+            app_lbl = (
+                (fg.get("app") if isinstance(fg, dict) else None)
+                or self.frontmost_app()
+                or self._opened
+                or ""
+            )
+            frame_part = f"已核对最新画面 #{frame.seq}"
+            if app_lbl:
+                frame_part += f"（{app_lbl}）"
+            parts.append(frame_part)
+        if result.verified_p is not None:
+            parts.append(f"结果校验 {round(result.verified_p * 100)}%")
+        reconciled_n = sum(1 for e in self._inflight_ledger if e.get("status") == "reconciled")
+        if reconciled_n:
+            parts.append(f"已核对 {reconciled_n} 项高危在途动作")
+        return "验证回执：" + "，".join(parts) + "。"
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         frame = self.ring.newest()
         if frame is None:
             return None
+        if self._uncertain_actions():
+            return 0.0
         if self._app_check():
             return 0.0
         answers = await self._decide(
@@ -968,12 +1107,26 @@ class Brain:
 
     async def _verify_done(self, summary: str) -> float | None:
         await self._settle()  # the done turn may have acted: judge the frame that shows it
+        uncertain = self._uncertain_actions()
+        frame = self.ring.newest()
+        if uncertain and not self.cfg.dry_run:
+            # NOCA Control #3: never allow `done` while an irreversible action's effect
+            # is still uncertain without observing a fresher post-error frame.
+            if frame is None or any(frame.seq <= u["frame_seq"] and self._reconciled_seq <= u["frame_seq"] for u in uncertain):
+                cmds = ", ".join(u["cmd"] for u in uncertain)
+                why = f"irreversible action(s) still uncertain without a fresher screen check ({cmds})"
+                self.print(f"done refused: {why}")
+                self._log("done_check", ok=False, reason=why)
+                self.feedback.append(
+                    f"RECONCILIATION REQUIRED: You wrote done, but {why}. "
+                    "Inspect the latest screenshot first to verify whether it already took effect, or report via say."
+                )
+                return 0.0
         if why := self._app_check():
             self.print(f"done refused: {why}")
             self._log("done_check", ok=False, reason=why)
             self.feedback.append(f"You wrote done, but {why}. Check the screen and continue, or say what went wrong.")
             return 0.0
-        frame = self.ring.newest()
         if frame is None:
             return None
         answers = await self._decide(
@@ -984,6 +1137,10 @@ class Brain:
             return None
         p = answers[0].probability
         self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
+        if uncertain and p >= self.cfg.done_threshold:
+            for u in uncertain:
+                u["status"] = "reconciled"
+                u["reconciled_frame_seq"] = frame.seq
         return p
 
     # -------------------------------------------------------------------- run
@@ -1095,6 +1252,26 @@ class Brain:
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
+                # Even when verify_done is off, still enforce NOCA Control #3 reconciliation gate.
+                if not self.cfg.verify_done and not self.cfg.dry_run and self._uncertain_actions():
+                    latest = self.ring.newest()
+                    if latest is None or any(
+                        latest.seq <= u["frame_seq"] and self._reconciled_seq <= u["frame_seq"]
+                        for u in self._uncertain_actions()
+                    ):
+                        if turn < self.cfg.max_turns:
+                            self.feedback.append(
+                                "RECONCILIATION REQUIRED: An irreversible action had an uncertain outcome. "
+                                "Inspect a newer frame before declaring done."
+                            )
+                            self._done_summary = None
+                            continue
+                        result.status, result.summary = "unverified", summary
+                        result.error = "irreversible action still uncertain without fresher screen verification"
+                        break
+                    for u in self._uncertain_actions():
+                        u["status"] = "reconciled"
+                        u["reconciled_frame_seq"] = latest.seq
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
@@ -1134,6 +1311,8 @@ class Brain:
                 result.summary = self._loop_guard_reason
                 break
         result.turns = turn
+        if result.status == "done":
+            result.evidence_receipt = self._build_evidence_receipt(result, turn)
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
             w.cancel()
@@ -1145,7 +1324,15 @@ class Brain:
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())
-        self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
+        self._log(
+            "run_done",
+            status=result.status,
+            summary=result.summary,
+            evidence_receipt=result.evidence_receipt,
+            turns=turn,
+            commands=result.commands,
+            error=result.error,
+        )
         return result
 
 

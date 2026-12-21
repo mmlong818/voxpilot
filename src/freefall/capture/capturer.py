@@ -1,6 +1,7 @@
 """Continuous change-gated capture loop on a background thread."""
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Callable
@@ -11,6 +12,17 @@ from ..clock import SessionClock
 from ..types import DisplayGeometry, Frame
 from .gate import ChangeGate, encode_jpeg
 from .ring import FrameRing
+
+
+def _default_fg_window_snapshot() -> dict | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        from ..act.win32 import foreground_window_snapshot
+
+        return foreground_window_snapshot()
+    except Exception:
+        return None
 
 
 class Capturer:
@@ -30,6 +42,7 @@ class Capturer:
         gate: ChangeGate | None = None,
         on_frame: Callable[[Frame], None] | None = None,
         mask_provider: Callable[[Image.Image, DisplayGeometry], list[tuple[int, int, int, int]]] | None = None,
+        fg_window_provider: Callable[[], dict | None] | None = None,
     ):
         self.backend = backend
         self.display = display
@@ -41,6 +54,7 @@ class Capturer:
         self.gate = gate or ChangeGate()
         self.on_frame = on_frame
         self.mask_provider = mask_provider
+        self.fg_window_provider = fg_window_provider if fg_window_provider is not None else _default_fg_window_snapshot
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0, "masked_frames": 0}
@@ -49,6 +63,12 @@ class Capturer:
     def capture_once(self) -> Frame | None:
         t = self.clock.now()
         t0 = time.monotonic()
+        fg_window = None
+        if self.fg_window_provider is not None:
+            try:
+                fg_window = self.fg_window_provider()
+            except Exception:
+                fg_window = None
         img: Image.Image = self.backend.grab(self.display, self.max_edge)
         masked_count = 0
         if self.mask_provider is not None:
@@ -66,30 +86,41 @@ class Capturer:
         self.stats["grabs"] += 1
         self.stats["grab_ms"] = round((t1 - t0) * 1000, 1)
         keep, changed, score = self.gate.check(img, t)
-        if not keep:
+        newest = self.ring.newest()
+        # Force a fresh observation frame whenever the foreground window identity changes
+        # (e.g. sudden popup/dialog/focus switch) even if pixel diff was small.
+        fg_changed = False
+        if fg_window is not None and newest is not None:
+            prev_fg = newest.meta.get("fg_window")
+            if isinstance(prev_fg, dict) and prev_fg.get("hwnd") and fg_window.get("hwnd"):
+                if prev_fg.get("hwnd") != fg_window.get("hwnd"):
+                    fg_changed = True
+        if not keep and not fg_changed:
             # The screen still matches the newest kept frame: record that so the
             # observation clock measures real staleness, not gate hold time.
-            newest = self.ring.newest()
             if newest is not None:
                 newest.meta["verified_t"] = t
             return None
         jpeg = encode_jpeg(img, self.jpeg_quality)
         self.stats["encode_ms"] = round((time.monotonic() - t1) * 1000, 1)
         self.stats["kept"] += 1
+        meta = {
+            "grab_ms": self.stats["grab_ms"],
+            "encode_ms": self.stats["encode_ms"],
+            "backend": self.backend.name,
+            "masked_regions": masked_count,
+        }
+        if fg_window is not None:
+            meta["fg_window"] = fg_window
         frame = Frame(
             jpeg=jpeg,
             width=img.width,
             height=img.height,
             t=t,
             display=self.display,
-            changed=changed,
+            changed=changed or fg_changed,
             diff=round(score, 2),
-            meta={
-                "grab_ms": self.stats["grab_ms"],
-                "encode_ms": self.stats["encode_ms"],
-                "backend": self.backend.name,
-                "masked_regions": masked_count,
-            },
+            meta=meta,
         )
         self.ring.push(frame)
         if self.on_frame:

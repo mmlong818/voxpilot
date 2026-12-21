@@ -5,7 +5,7 @@
  *   - Inside a plain Web browser / Mobile PWA: degrades cleanly to WebSocket-only mode.
  */
 
-import type { DockPosition, InkDrawData, KeepFocusMode, ModelSpeed, MouseSpeed } from "../protocol/types";
+import type { DockPosition, InkDrawData, KeepFocusMode, LiveEngine, ModelSpeed, MouseSpeed } from "../protocol/types";
 
 export type PlatformKind = "desktop-tauri" | "web" | "mobile-web";
 
@@ -43,6 +43,7 @@ export interface StoredSkydivePrefs {
   privacyMaskPasswords: boolean;
   privacyMaskedApps: string;
   smartVad: boolean;
+  liveEngine: LiveEngine;
 }
 
 export interface NativeAgentStatus {
@@ -135,6 +136,7 @@ export const DEFAULT_SKYDIVE_PREFS: StoredSkydivePrefs = {
   privacyMaskPasswords: true,
   privacyMaskedApps: "",
   smartVad: true,
+  liveEngine: "auto",
 };
 
 export function loadStoredPrefs(): StoredSkydivePrefs {
@@ -171,6 +173,10 @@ export function loadStoredPrefs(): StoredSkydivePrefs {
       privacyMaskedApps:
         typeof parsed.privacyMaskedApps === "string" ? parsed.privacyMaskedApps.trim().slice(0, 400) : "",
       smartVad: typeof parsed.smartVad === "boolean" ? parsed.smartVad : true,
+      liveEngine:
+        parsed.liveEngine === "gpt-live-1.2" || parsed.liveEngine === "gpt-realtime-2.1"
+          ? parsed.liveEngine
+          : "auto",
     };
   } catch {
     return { ...DEFAULT_SKYDIVE_PREFS };
@@ -223,7 +229,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.21",
+    appVersion: "0.3.22",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,

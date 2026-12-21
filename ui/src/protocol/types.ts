@@ -11,6 +11,8 @@ export type ModelSpeed = "default" | "fastest";
 
 export type KeepFocusMode = "automatic" | "always" | "never";
 
+export type LiveEngine = "auto" | "gpt-live-1.2" | "gpt-realtime-2.1";
+
 export type DockPosition = "left" | "center" | "right";
 
 export interface SessionPreferences {
@@ -24,6 +26,7 @@ export interface SessionPreferences {
   privacy_mask_passwords?: boolean;
   privacy_masked_apps?: string;
   smart_vad?: boolean;
+  live_engine?: LiveEngine;
 }
 
 export type CaptureScope = "screen" | "app";
@@ -61,6 +64,7 @@ export interface SessionCreateData {
   privacy_mask_passwords?: boolean;
   privacy_masked_apps?: string;
   smart_vad?: boolean;
+  live_engine?: LiveEngine;
 }
 
 export interface InputTextAppendData {

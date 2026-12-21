@@ -355,6 +355,112 @@ def foreground_app_name() -> str | None:
         return None
 
 
+def foreground_window_snapshot() -> dict | None:
+    """Return a lightweight identity snapshot of the active non-VoxPilot Windows foreground window.
+
+    Used by NOCA Observation-Bound Preflight and Exact-Call Approval Lock to detect
+    sudden focus hijacks, popups, or window geometry shifts between observation and click.
+    Returns ``{"hwnd": int, "app": str, "title": str, "rect": [l, t, r, b], "is_self": bool}``
+    on Windows, or ``None`` on other platforms / when unavailable.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        from pathlib import Path
+
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetWindow.restype = wintypes.HWND
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+
+        def _title(h) -> str:
+            n = int(user32.GetWindowTextLengthW(h))
+            if n <= 0:
+                return ""
+            b = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(h, b, n + 1)
+            return b.value.strip()
+
+        title = _title(hwnd)
+        is_self = title.lower().startswith("voxpilot")
+        if is_self:
+            nxt = user32.GetWindow(hwnd, 2)
+            seen = 0
+            while nxt and seen < 64:
+                seen += 1
+                if user32.IsWindowVisible(nxt) and not user32.IsIconic(nxt):
+                    t = _title(nxt)
+                    tl = t.lower()
+                    if t and not tl.startswith("voxpilot") and tl not in {"program manager", "windows input experience"}:
+                        hwnd = nxt
+                        title = t
+                        is_self = False
+                        break
+                nxt = user32.GetWindow(nxt, 2)
+
+        app = ""
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value:
+            handle = kernel32.OpenProcess(0x1000, False, pid.value)
+            if handle:
+                try:
+                    size = wintypes.DWORD(1024)
+                    buf = ctypes.create_unicode_buffer(size.value)
+                    if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                        app = Path(buf.value).stem
+                finally:
+                    kernel32.CloseHandle(handle)
+        if not app:
+            app = title
+
+        rect_list: list[int] | None = None
+        rc = wintypes.RECT()
+        if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+            rect_list = [int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)]
+
+        return {
+            "hwnd": int(hwnd),
+            "app": app,
+            "title": title[:160],
+            "rect": rect_list,
+            "is_self": bool(is_self or app.lower().startswith("voxpilot")),
+        }
+    except Exception:
+        return None
+
+
+
 def is_foreground_elevated() -> tuple[bool, str]:
     """Detect when the active Windows foreground window runs with Administrator (UAC)
     integrity while VoxPilot runs at normal privilege (UIPI blocks SendInput to it).

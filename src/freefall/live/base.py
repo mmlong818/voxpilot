@@ -27,6 +27,11 @@ PRICES: dict[str, dict[str, float]] = {
 }
 DECISIONS_PER_M_INPUT = 0.10  # OpenAI Decisions API, output free
 STT_PER_MIN = {"gpt-4o-mini-transcribe": 0.003, "gpt-4o-transcribe": 0.006}
+# Per-minute billing for OpenAI GPT-Live sessions (active audio, active video+audio, standby).
+LIVE_PER_MIN: dict[str, dict[str, float]] = {
+    "gpt-live-1.2": {"audio": 0.05, "video": 0.07, "standby": 0.02},
+    "gpt-live-1.1": {"audio": 0.05, "standby": 0.02},
+}
 
 
 @dataclass

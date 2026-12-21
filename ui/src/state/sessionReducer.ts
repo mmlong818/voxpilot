@@ -100,6 +100,7 @@ export function createInitialState(
       privacy_mask_passwords: true,
       privacy_masked_apps: "",
       smart_vad: true,
+      live_engine: "auto",
     },
     timeline: initialTimeline.slice(-MAX_TIMELINE),
     tasks: [],

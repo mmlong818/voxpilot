@@ -162,6 +162,7 @@ export const App: React.FC = () => {
         privacy_mask_passwords: stored.privacyMaskPasswords,
         privacy_masked_apps: stored.privacyMaskedApps,
         smart_vad: stored.smartVad,
+        live_engine: stored.liveEngine,
       },
     };
   });
@@ -183,7 +184,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.21",
+    appVersion: "0.3.22",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -598,6 +599,7 @@ export const App: React.FC = () => {
         privacyMaskPasswords: p.privacy_mask_passwords ?? true,
         privacyMaskedApps: p.privacy_masked_apps ?? "",
         smartVad: p.smart_vad ?? true,
+        liveEngine: p.live_engine ?? "auto",
       });
     },
     [handleBrainEvent, remoteToken],
@@ -666,6 +668,7 @@ export const App: React.FC = () => {
         privacyMaskPasswords: p.privacy_mask_passwords ?? true,
         privacyMaskedApps: p.privacy_masked_apps ?? "",
         smartVad: p.smart_vad ?? true,
+        liveEngine: p.live_engine ?? "auto",
       });
     },
     [captureShield, dockPosition, replySize, replyStyle],

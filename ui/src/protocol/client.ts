@@ -11,6 +11,7 @@ import type {
   CommandResultItem,
   DisplayInfo,
   KeepFocusMode,
+  LiveEngine,
   ModelSpeed,
   MouseSpeed,
   NackScope,
@@ -58,6 +59,7 @@ export interface ConnectOptions {
   privacyMaskPasswords?: boolean;
   privacyMaskedApps?: string;
   smartVad?: boolean;
+  liveEngine?: LiveEngine;
   displays?: DisplayInfo[];
   clientName?: string;
 }
@@ -143,6 +145,7 @@ export class VoxPilotClient {
           privacy_mask_passwords: opts.privacyMaskPasswords ?? true,
           ...(opts.privacyMaskedApps ? { privacy_masked_apps: opts.privacyMaskedApps } : {}),
           smart_vad: opts.smartVad ?? true,
+          live_engine: opts.liveEngine ?? "auto",
           capabilities: ["voice.out"],
         },
       });

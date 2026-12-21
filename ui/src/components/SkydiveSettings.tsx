@@ -17,6 +17,7 @@ import type { ConnectionStatus } from "../protocol/client";
 import type {
   DockPosition,
   KeepFocusMode,
+  LiveEngine,
   MemorySnapshot,
   ModelSpeed,
   MouseSpeed,
@@ -693,6 +694,14 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
               </button>
             </div>
             {sandboxMsg && <div className="sd-hint">{sandboxMsg}</div>}
+
+            <div className="sd-row-head" style={{ marginTop: 6 }}>
+              <strong>防越界与高危确认护盾</strong>
+              <span className="sd-ok">已默认开启</span>
+            </div>
+            <div className="sd-hint">
+              点击前自动核对前台窗口（遇弹窗切屏立即拦截重看）· 等待您点“同意”期间若画面变化自动作废授权 · 高危发送/删除出错禁止盲目重发，并在完成后附验证回执。
+            </div>
           </div>
 
           {/* Group 3: Habits & Appearance */}
@@ -1176,6 +1185,24 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                     </button>
                   );
                 })}
+              </div>
+              <div className="sd-row" style={{ marginTop: 8 }}>
+                <div className="sd-row-label">
+                  <strong>实时语音引擎（GPT-Live）</strong>
+                  <span>优先使用 GPT-Live-1.2 全双工实时语音；若账号暂未开通将自动回退 GPT-Realtime-2.1，连续 5 分钟无对话自动暂停省额度</span>
+                </div>
+                <select
+                  className="sd-select"
+                  aria-label="实时语音引擎"
+                  value={preferences.live_engine ?? "auto"}
+                  onChange={(e) =>
+                    onUpdatePreferences({ live_engine: e.target.value as LiveEngine })
+                  }
+                >
+                  <option value="auto">自动（优先 GPT-Live-1.2）</option>
+                  <option value="gpt-live-1.2">GPT-Live-1.2（全双工新架构）</option>
+                  <option value="gpt-realtime-2.1">GPT-Realtime-2.1（经典实时语音）</option>
+                </select>
               </div>
             </div>
           )}

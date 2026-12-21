@@ -27,36 +27,97 @@ def target(cmd, frame):
     )
 
 
+def patch_mean_diff(frame_a, frame_b, point, cmd, radius: int = 8) -> float | None:
+    """Mean absolute grayscale pixel diff (0..255) around `point` between two frames.
+    Returns `255.0` if frame dimensions/display changed, `0.0` if bytes are identical, or `None` if unavailable."""
+    if frame_a is None or frame_b is None or point is None:
+        return None
+    if frame_a is frame_b:
+        return 0.0
+    if (frame_a.width, frame_a.height, frame_a.meta.get("display")) != (
+        frame_b.width,
+        frame_b.height,
+        frame_b.meta.get("display"),
+    ):
+        return 255.0
+    if frame_a.jpeg == frame_b.jpeg:
+        return 0.0
+    x, y = point["x"], point["y"]
+    u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
+    box = (min(x, u) - radius, min(y, v) - radius, max(x, u) + radius + 1, max(y, v) + radius + 1)
+
+    def _patch(f):
+        with Image.open(BytesIO(f.jpeg)) as im:
+            return im.crop(box).convert("L").tobytes()
+
+    try:
+        a_bytes = _patch(frame_a)
+        b_bytes = _patch(frame_b)
+    except Exception:
+        return None
+    if len(a_bytes) != len(b_bytes):
+        return 255.0
+    if not a_bytes:
+        return 0.0
+    return sum(abs(a - b) for a, b in zip(a_bytes, b_bytes)) / len(a_bytes)
+
+
+def window_drifted(expected_fg: dict | None, live_fg: dict | None, *, max_move_px: int = 32) -> str | None:
+    """Return a concise Chinese drift reason if the foreground window identity or geometry
+    shifted between observation and execution (NOCA Control #2 / #4), else None."""
+    if not isinstance(expected_fg, dict) or not isinstance(live_fg, dict):
+        return None
+    if expected_fg.get("is_self") or live_fg.get("is_self"):
+        return None
+    exp_hwnd = expected_fg.get("hwnd")
+    live_hwnd = live_fg.get("hwnd")
+    exp_app = str(expected_fg.get("app") or expected_fg.get("title") or "").strip()
+    live_app = str(live_fg.get("app") or live_fg.get("title") or "").strip()
+    if exp_hwnd and live_hwnd and exp_hwnd != live_hwnd:
+        return f"前台窗口已切换（预期「{exp_app or exp_hwnd}」，当前「{live_app or live_hwnd}」）"
+    if exp_app and live_app and exp_app.lower() != live_app.lower():
+        return f"前台应用已切换（预期「{exp_app}」，当前「{live_app}」）"
+    exp_rect = expected_fg.get("rect")
+    live_rect = live_fg.get("rect")
+    if (
+        isinstance(exp_rect, (list, tuple))
+        and isinstance(live_rect, (list, tuple))
+        and len(exp_rect) == 4
+        and len(live_rect) == 4
+    ):
+        delta = max(abs(int(a) - int(b)) for a, b in zip(exp_rect, live_rect))
+        if delta > max_move_px:
+            return f"目标窗口位置或大小已移动 {delta}px"
+    return None
+
+
+def _live_fg_window(session) -> dict | None:
+    provider = getattr(session, "fg_window_provider", None)
+    if callable(provider):
+        try:
+            return provider()
+        except Exception:
+            return None
+    import sys
+
+    if sys.platform != "win32":
+        return None
+    try:
+        from ..act.win32 import foreground_window_snapshot
+
+        return foreground_window_snapshot()
+    except Exception:
+        return None
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     point = target(cmd, frame)
     if not point or latest is frame or now - frame.t <= 1.5:
         return False
-    if (frame.width, frame.height, frame.meta.get("display")) != (
-        latest.width,
-        latest.height,
-        latest.meta.get("display"),
-    ):
-        return True
-    if frame.jpeg == latest.jpeg:
-        return False
-    x, y = point["x"], point["y"]
-    u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
-
-    def patch(f):
-        with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).convert("L").tobytes()
-
-    a_bytes = patch(frame)
-    b_bytes = patch(latest)
-    if len(a_bytes) != len(b_bytes):
-        return True
-    if not a_bytes:
-        return False
-    mean_diff = sum(abs(x - y) for x, y in zip(a_bytes, b_bytes)) / len(a_bytes)
-    return mean_diff >= 8.0
+    diff = patch_mean_diff(frame, latest, point, cmd, radius=8)
+    return diff is not None and diff >= 8.0
 
 
 class WireGate(SafetyGate):
@@ -79,10 +140,21 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
+        # NOCA Control #4 (Exact-Call Approval Lock): track single-use confirmation IDs
+        # and last invalidation reason so stale approvals can never be replayed.
+        self._used_confirm_ids: set[str] = set()
+        self.last_invalidation_reason: str | None = None
 
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
+        self.last_invalidation_reason = None
+        pre_frame = s.ring.newest()
+        pre_fg = (
+            (pre_frame.meta.get("fg_window") if pre_frame is not None else None)
+            or _live_fg_window(s)
+        )
+        point = target(cmd, pre_frame) if pre_frame is not None else None
         preview_rect = None
         if cmd.verb in ELEMENT_REF_VERBS and isinstance(cmd.args.get("element"), dict):
             el = cmd.args["element"]
@@ -114,7 +186,33 @@ class WireGate(SafetyGate):
             if preview_rect is not None:
                 await s.emit("ink.draw", shape="clear", params={})
         await s.label("Working")
-        return approved is True
+        if approved is not True:
+            return False
+        if key in self._used_confirm_ids:
+            self.last_invalidation_reason = "重复授权令牌已被拒绝"
+            return False
+        self._used_confirm_ids.add(key)
+
+        # NOCA Control #4 (Exact-Call Approval Lock): verify that neither the foreground
+        # window nor the target visual region drifted while waiting for human approval.
+        drift_reason: str | None = None
+        if cmd.verb != "open":
+            live_fg = _live_fg_window(s)
+            drift_reason = window_drifted(pre_fg, live_fg)
+        if drift_reason is None and pre_frame is not None and point is not None:
+            latest = s.ring.newest()
+            if latest is not None and latest is not pre_frame:
+                diff = patch_mean_diff(pre_frame, latest, point, cmd, radius=12)
+                if diff is not None and diff >= 12.0:
+                    drift_reason = f"目标点击区域画面已变化（像素差 {diff:.1f}）"
+        if drift_reason is not None:
+            self.last_invalidation_reason = drift_reason
+            await s.emit(
+                "say",
+                text=f"安全校验：等待确认期间窗口或画面已变化（{drift_reason}），为防止误点已自动作废本次授权。",
+            )
+            return False
+        return True
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
@@ -126,7 +224,10 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        result = await super().finalize(cmd, v)
+        if result.action == "deny" and self.last_invalidation_reason:
+            result.reason = f"approval_invalidated: {self.last_invalidation_reason}"
+        return result
 
 
 class DryRunOnly(ValueError):
@@ -270,6 +371,14 @@ class WireSink(Executor):
                         await s.emit("say", text=notice)
                         return ExecResult(cmd, error=f"app_cage_blocked: foreground={active_app!r} allowed={caged!r}")
 
+            # NOCA Control #2 (Observation-Bound Preflight): verify the foreground window
+            # identity & geometry still match the observed frame right before mutating OS input.
+            if self.live and cmd.verb in MUTATING and cmd.verb != "open":
+                expected_fg = frame.meta.get("fg_window") if frame is not None else None
+                drift = window_drifted(expected_fg, _live_fg_window(s))
+                if drift:
+                    return ExecResult(cmd, error=f"observation_stale: 动作前环境校验拦截（{drift}），已重新看屏")
+
             # Local bundled desktop mode: notify UI (cursor overlay / timeline) and execute directly on OS.
             await s.emit("computer.commands", cmds=[item])
             if cmd.verb in ELEMENT_REF_VERBS:
@@ -326,6 +435,11 @@ class WireSink(Executor):
                     or getattr(s, "input_revision", 0) != getattr(s, "_active_input_revision", 0)
                 ):
                     return ExecResult(cmd, error="user_took_control: 用户已接管输入，在途动作已拦截")
+                if cmd.verb in MUTATING and cmd.verb != "open":
+                    expected_fg = frame.meta.get("fg_window") if frame is not None else None
+                    drift = window_drifted(expected_fg, _live_fg_window(s))
+                    if drift:
+                        return ExecResult(cmd, error=f"observation_stale: 动作前环境校验拦截（{drift}），已重新看屏")
             res = await super().execute(cmd, frame)
             if res.error is None:
                 if cmd.verb in MUTATING:
@@ -391,11 +505,13 @@ class SessionBrain(Brain):
                 or not getattr(s, "host_exec", False)
                 or err_str.startswith(hard_block_prefixes)
             )
-            if error == "stale_target":
+            if err_str == "stale_target" or err_str.startswith("observation_stale"):
                 self.interrupt("stale_target")
-                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
+                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 1.5 if getattr(s, "host_exec", False) else 5):
                     if not getattr(s, "host_exec", False):
                         self.killswitch.trigger("no fresh frame")
+            elif err_str.startswith("reconciliation_required"):
+                self.interrupt("command_error")
             elif is_hard_block:
                 self.interrupt("command rejected")
                 self.killswitch.trigger("command failed or denied")

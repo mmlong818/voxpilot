@@ -563,8 +563,11 @@ def test_openai_key_auto_selects_realtime_live_and_vision_grounder(monkeypatch):
 
     cfg = Config(provider="openai:gpt-6.1-terra", decider="local")
     s = Session(cfg, None, host_exec=True)
+    assert s._pick_live_provider(None) == "openai-live:gpt-live-1.2"
+    s.apply_preferences({"live_engine": "gpt-realtime-2.1"})
     assert s._pick_live_provider(None) == "openai-realtime:gpt-realtime-2.1"
     assert s._pick_grounder_spec() == "openai:gpt-6.1-terra"
+    assert ws_proxy("wss://api.openai.com/v1/live/sessions") is True
     assert ws_proxy("wss://api.openai.com/v1/realtime") is True
     assert ws_proxy("ws://127.0.0.1:8765/v1/session") is None
 

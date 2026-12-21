@@ -31,6 +31,7 @@ MODES = {"dry-run", "background", "drive", "guide"}
 MOUSE_SPEEDS = {"deliberate", "balanced", "fast"}
 MODEL_SPEEDS = {"default", "fastest"}
 KEEP_FOCUS_MODES = {"automatic", "always", "never"}
+LIVE_ENGINES = {"auto", "gpt-live-1.2", "gpt-realtime-2.1"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 
 
@@ -102,6 +103,7 @@ class Session:
         self.privacy_mask_passwords = True
         self.privacy_masked_apps = ""
         self.smart_vad = True
+        self.live_engine = "auto"
         self.last_task_steps: tuple[str, list[str]] | None = None
         self.last_error = None
         self.capabilities = set()
@@ -250,6 +252,11 @@ class Session:
             self.smart_vad = data["smart_vad"]
             if self.live is not None:
                 self.live.smart_vad = self.smart_vad
+        if "live_engine" in data:
+            val = data["live_engine"]
+            if val not in LIVE_ENGINES:
+                raise ValueError("invalid live_engine")
+            self.live_engine = val
         if "mode" in data:
             next_mode = data["mode"]
             if next_mode != self.mode:
@@ -269,6 +276,7 @@ class Session:
             "privacy_mask_passwords": self.privacy_mask_passwords,
             "privacy_masked_apps": self.privacy_masked_apps,
             "smart_vad": self.smart_vad,
+            "live_engine": self.live_engine,
         }
 
     async def reset_memory(self):
@@ -325,6 +333,7 @@ class Session:
                 "privacy_mask_passwords",
                 "privacy_masked_apps",
                 "smart_vad",
+                "live_engine",
             )
         })
         self._loop = asyncio.get_running_loop()
@@ -1379,7 +1388,10 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
-            self.tasks.note(result.summary or result.status, t.id)
+            note_text = result.summary or result.status
+            if getattr(result, "evidence_receipt", ""):
+                note_text = f"{note_text} | {result.evidence_receipt}" if note_text else result.evidence_receipt
+            self.tasks.note(note_text, t.id)
             if result.status == "done" and not b.cfg.guide:
                 from ..routines import extract_replayable_steps
 
@@ -1388,6 +1400,12 @@ class Session:
                     self.last_task_steps = (t.title[:80], steps)
                     await self.publish_routines()
                 await self._record_attempt_memory(b, t.title, "success")
+                if self.host_exec and not b.said and getattr(result, "evidence_receipt", ""):
+                    summary_line = (result.summary or "").strip()
+                    if summary_line and not summary_line.lower().startswith(("done", "verified complete")):
+                        await self.emit("say", text=f"✓ {summary_line}（{result.evidence_receipt}）")
+                    else:
+                        await self.emit("say", text=f"✓ 已完成（{result.evidence_receipt}）")
             if result.status != "done":
                 from ..redact import redact
 
@@ -1544,6 +1562,8 @@ class Session:
         if vendor in ("fake", "ollama", "lmstudio", "vllm"):
             return True
         key_vendor = {
+            "openai-live": "openai",
+            "live": "openai",
             "openai-realtime": "openai",
             "realtime": "openai",
             "openai-responses": "openai",
@@ -1559,10 +1579,15 @@ class Session:
     def _pick_live_provider(self, explicit: str | None) -> str:
         if explicit:
             return explicit
+        if self.cfg.api_key("openai"):
+            if self.live_engine == "gpt-live-1.2":
+                return "openai-live:gpt-live-1.2"
+            if self.live_engine == "gpt-realtime-2.1":
+                return "openai-realtime:gpt-realtime-2.1"
         if self._spec_has_key(self.cfg.live_provider):
             return self.cfg.live_provider
         if self.cfg.api_key("openai"):
-            return "openai-realtime:gpt-realtime-2.1"
+            return "openai-live:gpt-live-1.2"
         if self.cfg.api_key("gemini"):
             return "gemini-live:gemini-4-live"
         if self.cfg.api_key("dashscope"):
@@ -1631,9 +1656,36 @@ class Session:
             await agent.start()
         except Exception as exc:
             await backend.close()
-            err = redact(f"{type(exc).__name__}: {exc}")[:180]
-            await self.emit("live.state", on=False, provider=backend.name, error=f"实时音视频连接失败：{err}")
-            raise ValueError("live session failed to start")
+            # Graceful fallback: if GPT-Live-1.2 is not enabled on this OpenAI project/tier yet,
+            # transparently fall back to GPT-Realtime-2.1 so the user's voice button keeps working.
+            if (
+                not provider
+                and chosen_live.startswith("openai-live:")
+                and self.cfg.api_key("openai")
+            ):
+                fallback_spec = "openai-realtime:gpt-realtime-2.1"
+                try:
+                    fb_backend = make_backend(fallback_spec, cfg, silence_ms=cfg.live_silence_ms)
+                    fb_agent = LiveAgent(self, fb_backend, resolver, decider, smart_vad=self.smart_vad)
+                    await fb_agent.start()
+                    backend = fb_backend
+                    agent = fb_agent
+                    await self.emit(
+                        "say",
+                        text="当前账号暂未开通 GPT-Live-1.2，已自动切换为 GPT-Realtime-2.1 实时语音。",
+                    )
+                except Exception as fb_exc:
+                    try:
+                        await fb_backend.close()
+                    except Exception:
+                        pass
+                    err = redact(f"{type(fb_exc).__name__}: {fb_exc}")[:180]
+                    await self.emit("live.state", on=False, provider=fallback_spec, error=f"实时音视频连接失败：{err}")
+                    raise ValueError("live session failed to start")
+            else:
+                err = redact(f"{type(exc).__name__}: {exc}")[:180]
+                await self.emit("live.state", on=False, provider=backend.name, error=f"实时音视频连接失败：{err}")
+                raise ValueError("live session failed to start")
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)

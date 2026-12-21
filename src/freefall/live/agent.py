@@ -204,6 +204,8 @@ class LiveAgent:
         idle_gap_s: float = 3.0,
         busy_hold_s: float = 4.0,
         smart_vad: bool = True,
+        idle_auto_stop_s: float = 300.0,
+        cost_warn_s: float = 600.0,
     ):
         self.s = session
         self.backend = backend
@@ -217,6 +219,9 @@ class LiveAgent:
         self.idle_gap_s = idle_gap_s
         self.busy_hold_s = busy_hold_s
         self.smart_vad = bool(smart_vad)
+        self.idle_auto_stop_s = float(idle_auto_stop_s or 0.0)
+        self.cost_warn_s = float(cost_warn_s or 0.0)
+        self._cost_warned = False
         self.vad = AdaptiveVAD()
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
@@ -269,7 +274,53 @@ class LiveAgent:
             asyncio.create_task(self._events()),
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
+            asyncio.create_task(self._guard()),
         ]
+
+    async def _guard(self) -> None:
+        """Idle auto-pause & session duration cost guard to protect the user's API credits."""
+        if self.idle_auto_stop_s <= 0 and self.cost_warn_s <= 0:
+            return
+        poll = min(
+            10.0,
+            max(
+                0.05,
+                min(
+                    [v / 3.0 for v in (self.idle_auto_stop_s, self.cost_warn_s) if v > 0],
+                    default=10.0,
+                ),
+            ),
+        )
+        while not self.closed:
+            await asyncio.sleep(poll)
+            if self.closed:
+                return
+            now = self.s.clock.now()
+            last_active = max(self.metrics.started_t, self.last_voice_t, self.last_tool_t)
+            if (
+                self.idle_auto_stop_s > 0
+                and not self.tasks
+                and (now - last_active) >= self.idle_auto_stop_s
+            ):
+                mins = max(1, round(self.idle_auto_stop_s / 60))
+                await self.s.emit(
+                    "say",
+                    text=f"实时语音已连续 {mins} 分钟无对话，为节省您的 API 额度已自动暂停；需要时随时再点麦克风开启。",
+                )
+                if self.s.live is self:
+                    await self.s.live_stop()
+                return
+            if (
+                self.cost_warn_s > 0
+                and not self._cost_warned
+                and (now - self.metrics.started_t) >= self.cost_warn_s
+            ):
+                self._cost_warned = True
+                mins = max(1, round(self.cost_warn_s / 60))
+                await self.s.emit(
+                    "say",
+                    text=f"省钱提醒：实时语音已持续运行 {mins} 分钟，如暂不需要可点悬浮条麦克风暂停。",
+                )
 
     async def close(self) -> None:
         self.closed = True
