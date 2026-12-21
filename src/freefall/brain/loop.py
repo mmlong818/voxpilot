@@ -86,12 +86,52 @@ def global_shortcut(cmd: Command) -> bool:
     return keys in GLOBAL_COMBOS
 
 
+_GENERIC_BROWSER_TERMS: frozenset[str] = frozenset(
+    {"浏览器", "默认浏览器", "网页浏览器", "browser", "web browser"}
+)
+_BROWSER_APPS: frozenset[str] = frozenset(
+    {
+        "msedge", "edge", "microsoft edge", "微软浏览器",
+        "chrome", "google chrome", "谷歌浏览器",
+        "firefox", "火狐", "brave", "opera", "vivaldi", "arc", "360se", "qqbrowser", "quark",
+    }
+)
+_SAME_APP_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"msedge", "edge", "microsoft edge", "微软浏览器"}),
+    frozenset({"chrome", "google chrome", "谷歌浏览器"}),
+    frozenset({"firefox", "火狐", "火狐浏览器"}),
+    frozenset({"计算器", "calculator", "calc", "calculatorapp", "applicationframehost"}),
+    frozenset({"记事本", "notepad"}),
+    frozenset({"画图", "paint", "mspaint"}),
+    frozenset({"资源管理器", "文件资源管理器", "文件夹", "explorer"}),
+    frozenset({"微信", "wechat", "weixin"}),
+    frozenset({"企业微信", "企微", "wxwork"}),
+    frozenset({"钉钉", "dingtalk"}),
+    frozenset({"飞书", "feishu", "lark"}),
+    frozenset({"邮箱", "邮件", "mail", "outlook", "olk", "hxmail", "foxmail", "mailmaster", "网易邮箱大师", "thunderbird"}),
+    frozenset({"终端", "terminal", "windowsterminal", "wt", "powershell"}),
+    frozenset({"设置", "系统设置", "settings", "systemsettings", "applicationframehost"}),
+)
+
+
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
-    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
-    a = opened.strip().lower().removesuffix(".app").strip()
-    b = front.strip().lower().removesuffix(".app").strip()
-    return bool(a and b) and (a in b or b in a or b == "finder")
+    Loose: "Chrome" matches "Google Chrome"; generic "浏览器" matches Edge/Chrome/Firefox;
+    specific "Google Chrome" does NOT match "msedge"; "计算器" matches CalculatorApp."""
+    a = opened.strip().lower().removesuffix(".app").removesuffix(".exe").strip()
+    b = front.strip().lower().removesuffix(".app").removesuffix(".exe").strip()
+    if not (a and b):
+        return False
+    if a in b or b in a or b in {"finder", "explorer"}:
+        return True
+    if a in _GENERIC_BROWSER_TERMS and (b in _BROWSER_APPS or any(g in b for g in _BROWSER_APPS if len(g) >= 2)):
+        return True
+    for group in _SAME_APP_GROUPS:
+        a_hit = a in group or any(g in a for g in group if len(g) >= 2)
+        b_hit = b in group or any(g in b for g in group if len(g) >= 2)
+        if a_hit and b_hit:
+            return True
+    return False
 
 
 @dataclass

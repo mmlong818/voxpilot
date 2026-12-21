@@ -1097,9 +1097,14 @@ class Session:
             try:
                 from ..app_catalog import get_app_catalog
 
-                catalog_hint = get_app_catalog(self.cfg.data_dir).prompt_summary()
+                catalog = get_app_catalog(self.cfg.data_dir)
+                catalog_hint = catalog.prompt_summary()
                 if catalog_hint:
                     b.hints.append(catalog_hint)
+                if user_text:
+                    req_hint = catalog.request_resolution_hint(user_text)
+                    if req_hint:
+                        b.hints.append(req_hint)
             except Exception:
                 pass
             if sys.platform == "win32":
@@ -1294,7 +1299,19 @@ class Session:
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider)
+                use_instant = True
+                # App-List-First, Web-Second: if the user asks to open an app/service
+                # (e.g. "打开邮箱" / "打开网易邮箱") that is NOT installed locally, hand off
+                # to the planner (with App-List-First hints) so it opens the web version
+                # in the user's single default browser instead of failing with open_not_found.
+                if (
+                    intent.kind == "open"
+                    and self.host_exec
+                    and (not scripted(self.cfg.provider) or self.scripted_ok(mode or self.mode))
+                ):
+                    use_instant = self._can_open_locally(intent.text)
+                if use_instant:
+                    return self.start_instant(text, intent, mode, decider)
             if (mode or self.mode) != "guide":
                 from ..routines import RoutineStore
 
@@ -1489,9 +1506,41 @@ class Session:
         "open_not_found": "no app or folder by that name",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
+        "observation_stale": "the active window changed before acting; try again",
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
+
+    def _can_open_locally(self, target: str) -> bool:
+        """Return True if `target` can be launched directly via local AppCatalog, built-in alias, or URL."""
+        raw = (target or "").strip()
+        if not raw:
+            return False
+        if instant.safe_open_url(raw) is not None:
+            return True
+        low = raw.lower()
+        try:
+            from ..safety.sandbox import CLEAN_BROWSER_ALIASES
+
+            if low in CLEAN_BROWSER_ALIASES:
+                return True
+        except Exception:
+            pass
+        try:
+            from ..act.executor import _WIN_APP_ALIASES
+
+            if low in _WIN_APP_ALIASES:
+                return True
+        except Exception:
+            pass
+        try:
+            from ..app_catalog import get_app_catalog
+
+            if get_app_catalog(self.cfg.data_dir).resolve(raw) is not None:
+                return True
+        except Exception:
+            pass
+        return False
 
     def start_instant(self, text, intent, mode=None, decider=None):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
@@ -1545,9 +1594,14 @@ class Session:
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
-        except Exception:
+        except Exception as exc:
+            from ..redact import redact
+
             self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+            detail = redact(str(exc)).strip()[:180]
+            msg = f"指令执行失败：{detail}" if (self.host_exec and detail) else "Task failed"
+            self.tasks.note(msg, t.id)
+            await self.emit("error", code="task", message=msg)
         self.tasks.done(t.id)
         self.current = None
         await self._finish_active_schedule(ok=t.id not in self.stopped, note="已执行" if t.id not in self.stopped else "执行失败")

@@ -65,26 +65,30 @@ _ZH_NUMS: dict[str, int] = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
 }
+_ZH_CONTEXT_PREFIX = re.compile(
+    r"^(?:(?:在|把|将)?(?:当前|这个|该)?(?:网站|网页|页面|浏览器|窗口|文档|这里|里面)(?:里|内|中|上)?\s*)+"
+)
 _ZH_SCROLL = re.compile(
-    r"^(?:向|往)(上|下)(?:滚动|滚|滑动|滑|翻页|翻)"
-    r"(?:\s*(\d{1,3}|[一二两三四五六七八九十])(?:\s*(?:次|下|行|格|屏))?"
-    r"|\s*(一点点|一点儿|一点|稍微|轻轻|少一点|很多|大幅|大一点|多一点))?$"
-    r"|^(上|下)(?:滑|翻|滚)(?:动)?"
-    r"(?:\s*(\d{1,3}|[一二两三四五六七八九十])(?:\s*(?:次|下|行|格|屏))?"
-    r"|\s*(一点点|一点儿|一点|稍微|轻轻|少一点|很多|大幅|大一点|多一点))?$"
+    r"^(?:向|往)(上|下|左|右)(?:滚动|滚|滑动|滑|翻页|翻|拉|移动)?"
+    r"(?:\s*(一点点|一点儿|一点|一下|稍微|轻轻|少一点|很多|大幅|大一点|多一点)"
+    r"|\s*(\d{1,3}|[一二两三四五六七八九十])(?:\s*(?:次|下|行|格|屏|页))?)?$"
+    r"|^(上|下|左|右)(?:滑|翻|滚|拉)(?:动|页)?"
+    r"(?:\s*(一点点|一点儿|一点|一下|稍微|轻轻|少一点|很多|大幅|大一点|多一点)"
+    r"|\s*(\d{1,3}|[一二两三四五六七八九十])(?:\s*(?:次|下|行|格|屏|页))?)?$"
 )
 _ZH_TAB = re.compile(r"^(?:切(?:换)?到?)?(?:(下|后)|(上|前))一个标签(?:页)?$")
 _ZH_NEW_TAB = re.compile(r"^(?:新建|打开一个新|开一个新|新开)标签(?:页)?$")
-_ZH_ZOOM = re.compile(r"^(放大|缩小)(?:一点|页面|屏幕|视图)?$")
+_ZH_CLOSE_TAB = re.compile(r"^(?:关闭|关掉)(?:当前)?标签(?:页)?$")
+_ZH_ZOOM = re.compile(r"^(放大|缩小)(?:一点|一下|页面|屏幕|视图)?$")
 _ZH_CLICK = re.compile(
     r"^(?:(双击)|(右键(?:点击)?|右击)|(点击|单击|左键(?:点击)?|点))(?:这里|这儿|那里|那儿|一下|它|那个)?$"
 )
 _ZH_REPEAT = re.compile(
-    r"^(?:(再来(?:一次|一下)?|继续(?:滚动|滚|滑|翻)?|再滚(?:一下)?|多滚一点)"
-    r"|(再(?:稍微)?一点(?:点|儿)?|稍微再(?:滚|滑)?一点(?:点|儿)?))$"
+    r"^(?:(再来(?:一次|一下)?|继续(?:滚动|滚|滑|翻)?|再滚(?:一下)?|再翻(?:一下)?|多滚一点)"
+    r"|(再(?:稍微)?一点(?:点|儿)?|稍微再(?:滚|滑|翻)?一点(?:点|儿)?))$"
 )
 _ZH_OPEN = re.compile(r"^(?:打开|启动|切换到)\s*(.+)$")
-_ZH_TYPE = re.compile(r"^(?:输入|打字|键入)\s*(.+)$")
+_ZH_TYPE = re.compile(r"^(?:输入|打字|键入|写入|填(?:入|写)?)\s*[：:]?\s*(.+)$")
 _ZH_PRESS = re.compile(r"^(?:按下?|敲(?:一下)?)\s*(.+)$")
 _ZH_KEY_ALIASES: dict[str, str] = {
     "回车": "return", "回车键": "return", "换行": "return",
@@ -99,6 +103,7 @@ _ZH_KEY_ALIASES: dict[str, str] = {
     "右": "right", "右键": "right", "右方向键": "right",
     "上一页": "pageup", "下一页": "pagedown",
     "行首": "home", "行尾": "end",
+    "f5": "f5",
 }
 
 
@@ -144,7 +149,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | multi
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -152,6 +157,7 @@ class Intent:
     button: str = "left"
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
+    lines: tuple[str, ...] = ()  # multi: pre-built command lines
 
 
 def _clean(text: str) -> str:
@@ -174,38 +180,89 @@ def _quoted(s: str) -> str | None:
 
 
 def _match_zh(s: str, *, last_scroll: tuple[float, int, int] | None, now: float | None) -> Intent | None:
+    # Strip natural Chinese page/window prefixes like "在网站内向下翻" -> "向下翻".
+    s_ctx = _ZH_CONTEXT_PREFIX.sub("", s).strip() or s
     # 1. Direct Chinese shortcut words (go through SafetyGate like any press).
     mod = _primary_mod()
     back_keys = ("option", "left") if sys.platform == "win32" else ("cmd", "[")
     fwd_keys = ("option", "right") if sys.platform == "win32" else ("cmd", "]")
+    top_keys = ("control", "home") if sys.platform == "win32" else ("cmd", "up")
+    bot_keys = ("control", "end") if sys.platform == "win32" else ("cmd", "down")
     direct_shortcuts: dict[str, tuple[str, ...]] = {
         "复制": (mod, "c"),
+        "复制一下": (mod, "c"),
         "粘贴": (mod, "v"),
+        "粘贴一下": (mod, "v"),
+        "剪切": (mod, "x"),
         "撤销": (mod, "z"),
         "撤回": (mod, "z"),
+        "重做": (mod, "y") if sys.platform == "win32" else (mod, "shift", "z"),
+        "恢复撤销": (mod, "y") if sys.platform == "win32" else (mod, "shift", "z"),
         "全选": (mod, "a"),
+        "全部选中": (mod, "a"),
+        "选中全部": (mod, "a"),
         "保存": (mod, "s"),
         "查找": (mod, "f"),
         "页内查找": (mod, "f"),
         "刷新": (mod, "r"),
+        "刷新一下": (mod, "r"),
         "刷新页面": (mod, "r"),
+        "刷新网页": (mod, "r"),
+        "重新加载": (mod, "r"),
+        "强制刷新": (mod, "shift", "r"),
         "后退": back_keys,
         "返回上一页": back_keys,
+        "退回": back_keys,
         "前进": fwd_keys,
         "前进一页": fwd_keys,
         "恢复标签": (mod, "shift", "t"),
         "重新打开标签": (mod, "shift", "t"),
+        "地址栏": (mod, "l"),
+        "聚焦地址栏": (mod, "l"),
+        "选中地址栏": (mod, "l"),
         "回车": ("return",),
+        "下一页": ("pagedown",),
+        "翻一页": ("pagedown",),
+        "往下翻一页": ("pagedown",),
+        "向下翻一页": ("pagedown",),
+        "上一页": ("pageup",),
+        "往上翻一页": ("pageup",),
+        "向上翻一页": ("pageup",),
+        "回到顶部": top_keys,
+        "返回顶部": top_keys,
+        "滚到顶部": top_keys,
+        "翻到顶部": top_keys,
+        "翻到最上面": top_keys,
+        "滚到底部": bot_keys,
+        "翻到底部": bot_keys,
+        "拉到底部": bot_keys,
+        "翻到最下面": bot_keys,
     }
     if s in direct_shortcuts:
         return Intent("press", keys=direct_shortcuts[s])
+    if s_ctx in direct_shortcuts:
+        return Intent("press", keys=direct_shortcuts[s_ctx])
 
-    # 2. Type ("输入 ...", "打字 ...", "键入 ...")
+    multi_shortcuts: dict[str, tuple[str, ...]] = {
+        "全选复制": (f"press {mod}+a", f"press {mod}+c"),
+        "全选删除": (f"press {mod}+a", "press backspace"),
+        "清空输入框": (f"press {mod}+a", "press backspace"),
+        "清空内容": (f"press {mod}+a", "press backspace"),
+    }
+    if s_ctx in multi_shortcuts:
+        return Intent("multi", lines=multi_shortcuts[s_ctx])
+
+    # 2. Type ("输入 ...", "打字 ...", "键入 ...", "输入 xxx 并回车")
     m = _ZH_TYPE.match(s)
     if m:
         rest = m.group(1).strip()
         if not rest:
             return None
+        press_enter = False
+        m_enter = re.match(r"^(.+?)\s*(?:并(?:按)?回车|然后回车|加回车)$", rest)
+        if m_enter:
+            rest = m_enter.group(1).strip()
+            press_enter = True
         q = _quoted(rest)
         if q is not None:
             body = q
@@ -219,59 +276,68 @@ def _match_zh(s: str, *, last_scroll: tuple[float, int, int] | None, now: float 
                 return None
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
+        if press_enter:
+            return Intent("multi", lines=(f"type {quote(body)}", "press return"))
         return Intent("type", text=body)
 
-    # 3. Scroll ("向下滚动", "往下滚5次", "上滑一点", ...)
-    m = _ZH_SCROLL.match(s)
-    if m:
-        direction = m.group(1) or m.group(4)
-        count_tok = m.group(2) or m.group(5)
-        mag_tok = m.group(3) or m.group(6)
-        sign = 1 if direction == "下" else -1
-        notches = DEFAULT_NOTCHES
-        if count_tok:
-            parsed_n = _parse_zh_num(count_tok)
-            if parsed_n is None or not 1 <= parsed_n <= MAX_NOTCHES:
-                return None
-            notches = parsed_n
-        elif mag_tok:
-            notches = 8 if mag_tok in {"很多", "大幅", "大一点", "多一点"} else 1
-        return Intent("scroll", dy=sign * notches * NOTCH_PX)
+    # 3. Scroll ("向下滚动", "在网站内向下翻", "往下滚5次", "上滑一点", "往左滑", ...)
+    for cand in (s, s_ctx):
+        m = _ZH_SCROLL.match(cand)
+        if m:
+            direction = m.group(1) or m.group(4)
+            mag_tok = m.group(2) or m.group(5)
+            count_tok = m.group(3) or m.group(6)
+            notches = DEFAULT_NOTCHES
+            if count_tok:
+                parsed_n = _parse_zh_num(count_tok)
+                if parsed_n is None or not 1 <= parsed_n <= MAX_NOTCHES:
+                    return None
+                notches = parsed_n
+            elif mag_tok:
+                notches = 8 if mag_tok in {"很多", "大幅", "大一点", "多一点"} else (DEFAULT_NOTCHES if mag_tok == "一下" else 1)
+            if direction in {"上", "下"}:
+                sign = 1 if direction == "下" else -1
+                return Intent("scroll", dy=sign * notches * NOTCH_PX)
+            sign = 1 if direction == "右" else -1
+            return Intent("scroll", dx=sign * notches * NOTCH_PX)
 
     # 4. Tabs & zoom
-    m = _ZH_TAB.match(s)
+    m = _ZH_TAB.match(s_ctx)
     if m:
         keys = ("control", "tab") if m.group(1) else ("control", "shift", "tab")
         return Intent("press", keys=keys)
 
-    if _ZH_NEW_TAB.match(s):
+    if _ZH_NEW_TAB.match(s_ctx):
         return Intent("press", keys=(mod, "t"))
 
-    m = _ZH_ZOOM.match(s)
+    if _ZH_CLOSE_TAB.match(s_ctx):
+        return Intent("press", keys=(mod, "w"))
+
+    m = _ZH_ZOOM.match(s_ctx)
     if m:
         return Intent("press", keys=(mod, "=") if m.group(1) == "放大" else (mod, "-"))
 
     # 5. Click ("点击这里", "双击", "右键点击")
-    m = _ZH_CLICK.match(s)
+    m = _ZH_CLICK.match(s_ctx)
     if m:
         if m.group(1):
             return Intent("click", count=2)
         if m.group(2):
             return Intent("click", button="right")
         # Bare single character "点" without target is too ambiguous.
-        if s == "点":
+        if s_ctx == "点":
             return None
         return Intent("click")
 
     # 6. Repeat last scroll within REPEAT_WINDOW_S
-    m = _ZH_REPEAT.match(s)
+    m = _ZH_REPEAT.match(s_ctx)
     if m and last_scroll is not None and now is not None:
         t, dx, dy = last_scroll
         if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
             return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
 
     # 7. Press ("按 ctrl+c", "按下回车", "按 alt+tab")
-    m = _ZH_PRESS.match(s)
+    m = _ZH_PRESS.match(s_ctx)
     if m:
         rest = m.group(1).strip()
         if rest in _ZH_KEY_ALIASES:
@@ -289,10 +355,15 @@ def _match_zh(s: str, *, last_scroll: tuple[float, int, int] | None, now: float 
     m = _ZH_OPEN.match(s)
     if m:
         raw_target = m.group(1).strip()
-        raw_target = re.sub(r"^(?:网址|网页|链接)\s*", "", raw_target).strip()
-        url = safe_open_url(raw_target)
+        # Direct URL ("打开 网址 github.com" / "打开 https://...")
+        url_cand = re.sub(r"^(?:网址|网页|链接)\s*", "", raw_target).strip()
+        url = safe_open_url(url_cand)
         if url is not None:
             return Intent("open", text=url)
+        # If the user explicitly mentions a web-based service ("网页邮箱", "网页的邮件", "网页版微信"),
+        # still check local AppCatalog first via Session.start() / planner instead of blindly failing instant open.
+        if re.match(r"^(?:网页版|网页的|网站)", raw_target):
+            return None
         name = re.sub(r"(?:应用|软件|程序|文件夹)$", "", raw_target).strip()
         if (
             not name
@@ -338,9 +409,19 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         "go forward": fwd_keys,
         "forward": fwd_keys,
         "reload": (mod, "r"),
+        "reload page": (mod, "r"),
         "refresh": (mod, "r"),
+        "refresh page": (mod, "r"),
+        "select all": (mod, "a"),
+        "copy": (mod, "c"),
+        "paste": (mod, "v"),
+        "cut": (mod, "x"),
         "undo": (mod, "z"),
+        "redo": (mod, "y") if sys.platform == "win32" else (mod, "shift", "z"),
         "new tab": (mod, "t"),
+        "close tab": (mod, "w"),
+        "page down": ("pagedown",),
+        "page up": ("pageup",),
     }
     if low in en_shortcuts:
         return Intent("press", keys=en_shortcuts[low])
@@ -451,6 +532,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         pointer = None
     x, y = pointer if pointer is not None else (width // 2, height // 2)
     k = intent.kind
+    if k == "multi":
+        return list(intent.lines)
     if k == "scroll":
         return [f"scroll {x} {y} {intent.dx} {intent.dy}"]
     if k == "repeat":

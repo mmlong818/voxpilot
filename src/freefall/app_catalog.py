@@ -31,23 +31,26 @@ CATALOG_FILE = "app-catalog.json"
 CREATE_NO_WINDOW = 0x08000000
 
 # Canonical Chinese <-> English synonym groups for fast, natural voice matching.
+# NOTE: Generic "浏览器" / "browser" is resolved dynamically to the user's Windows
+# default browser (via Registry UserChoice) rather than hardcoded to Edge or Chrome.
 _SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
-    ("计算器", "calculator", "calc", "微软计算器"),
+    ("计算器", "calculator", "calc", "微软计算器", "calculatorapp"),
     ("记事本", "notepad", "文本编辑器"),
     ("画图", "paint", "mspaint", "画板"),
     ("资源管理器", "文件资源管理器", "文件夹", "explorer", "此电脑"),
     ("任务管理器", "task manager", "taskmgr"),
-    ("浏览器", "microsoft edge", "edge", "msedge"),
-    ("谷歌浏览器", "chrome", "google chrome"),
+    ("微软浏览器", "microsoft edge", "edge", "msedge"),
+    ("谷歌浏览器", "谷歌", "chrome", "google chrome"),
     ("火狐", "火狐浏览器", "firefox"),
-    ("设置", "系统设置", "windows 设置", "settings"),
+    ("brave", "brave browser", "brave浏览器"),
+    ("设置", "系统设置", "windows 设置", "settings", "systemsettings"),
     ("照片", "相册", "photos", "图片查看器"),
     ("微软商店", "应用商店", "microsoft store", "store"),
     ("日历", "calendar", "outlookcal"),
-    ("邮件", "mail", "outlook"),
+    ("邮件", "邮箱", "mail", "outlook", "foxmail", "网易邮箱大师", "mailmaster", "thunderbird"),
     ("闹钟", "时钟", "clock", "alarms"),
     ("截图", "截图工具", "snipping tool", "screenclip"),
-    ("终端", "windows terminal", "terminal", "powershell", "wt"),
+    ("终端", "windows terminal", "terminal", "powershell", "wt", "windowsterminal"),
     ("命令行", "cmd", "命令提示符"),
     ("微信", "wechat", "weixin"),
     ("企业微信", "企微", "wxwork"),
@@ -67,6 +70,81 @@ _SYNONYM_MAP: dict[str, tuple[str, ...]] = {}
 for _group in _SYNONYM_GROUPS:
     for _term in _group:
         _SYNONYM_MAP[_term.lower()] = _group
+
+BROWSER_GENERIC_TERMS = frozenset({"浏览器", "默认浏览器", "网页浏览器", "browser", "web browser", "default browser"})
+
+# Windows ProgId prefix -> canonical browser display name & candidate executable stems.
+_BROWSER_PROGID_MAP: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("msedge", "Microsoft Edge", ("msedge", "microsoft edge", "edge")),
+    ("chrome", "Google Chrome", ("chrome", "google chrome")),
+    ("firefox", "Firefox", ("firefox", "mozilla firefox", "火狐浏览器", "火狐")),
+    ("brave", "Brave", ("brave", "brave browser")),
+    ("opera", "Opera", ("opera", "opera browser")),
+    ("vivaldi", "Vivaldi", ("vivaldi",)),
+    ("arc", "Arc", ("arc",)),
+    ("360se", "360安全浏览器", ("360se", "360安全浏览器", "360浏览器")),
+    ("360chrome", "360极速浏览器", ("360chrome", "360极速浏览器")),
+    ("qqbrowser", "QQ浏览器", ("qqbrowser", "qq浏览器")),
+    ("sogouexplorer", "搜狗浏览器", ("sogouexplorer", "搜狗高速浏览器", "搜狗浏览器")),
+    ("quark", "夸克浏览器", ("quark", "夸克")),
+)
+
+# App-List-First semantic categories: always check installed local apps in these
+# categories BEFORE falling back to opening a web version in the default browser.
+_CATEGORY_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        "邮箱/邮件",
+        ("邮箱", "邮件", "电子邮箱", "电子邮件", "mail", "email", "webmail", "网页邮箱", "网页邮件", "网页的邮件", "网页的邮箱"),
+        ("outlook", "outlook (new)", "foxmail", "网易邮箱大师", "mailmaster", "thunderbird", "spark", "mailspring", "邮件", "mail", "hxmail", "olk"),
+    ),
+    (
+        "音乐",
+        ("音乐", "音乐软件", "音乐播放器", "听歌", "music"),
+        ("网易云音乐", "cloudmusic", "qq音乐", "qqmusic", "酷狗音乐", "酷我音乐", "spotify", "apple music", "汽水音乐", "foobar2000"),
+    ),
+    (
+        "视频播放器",
+        ("视频播放器", "播放器"),
+        ("potplayer", "vlc", "mpv", "哔哩哔哩", "bilibili", "爱奇艺", "腾讯视频", "优酷"),
+    ),
+    (
+        "笔记",
+        ("笔记", "笔记软件", "备忘录", "notes"),
+        ("notion", "obsidian", "onenote", "印象笔记", "有道云笔记", "思源笔记", "便笺", "sticky notes"),
+    ),
+    (
+        "网盘",
+        ("网盘", "云盘"),
+        ("百度网盘", "阿里云盘", "夸克网盘", "onedrive", "坚果云"),
+    ),
+)
+
+
+def detect_windows_default_browser() -> tuple[str, tuple[str, ...]] | None:
+    """Detect the user's configured default browser on Windows via Registry UserChoice.
+
+    Returns ``(display_name, candidate_keys)`` or ``None`` if unavailable/non-Windows.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg  # type: ignore[import-not-found]
+    except Exception:
+        return None
+    for proto in ("https", "http"):
+        subkey = rf"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{proto}\UserChoice"
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+                prog_id, _ = winreg.QueryValueEx(key, "ProgId")
+                pid = str(prog_id or "").strip().lower()
+                if not pid:
+                    continue
+                for prefix, display, cands in _BROWSER_PROGID_MAP:
+                    if pid.startswith(prefix) or prefix in pid:
+                        return display, cands
+        except OSError:
+            continue
+    return None
 
 
 @dataclass(frozen=True)
@@ -119,19 +197,25 @@ def _builtin_windows_entries() -> list[AppEntry]:
         AppEntry("终端", "wt.exe", "exe", ("windows terminal", "terminal", "powershell")),
         AppEntry("命令行", "cmd.exe", "exe", ("cmd", "命令提示符")),
     ]
-    # Add Edge / Chrome if present on standard Windows install paths.
+    # Add installed browsers on standard Windows paths (without hardcoding generic "浏览器" to one).
     for display, exe_name, aliases, rels in (
         (
             "Microsoft Edge",
             "msedge.exe",
-            ("edge", "浏览器", "msedge"),
+            ("edge", "微软浏览器", "msedge"),
             (Path("Microsoft") / "Edge" / "Application" / "msedge.exe",),
         ),
         (
             "Google Chrome",
             "chrome.exe",
-            ("chrome", "谷歌浏览器"),
+            ("chrome", "谷歌浏览器", "谷歌"),
             (Path("Google") / "Chrome" / "Application" / "chrome.exe",),
+        ),
+        (
+            "Firefox",
+            "firefox.exe",
+            ("firefox", "火狐", "火狐浏览器"),
+            (Path("Mozilla Firefox") / "firefox.exe",),
         ),
     ):
         found = shutil.which(exe_name)
@@ -370,10 +454,66 @@ class AppCatalog:
         except Exception:
             pass
 
+    def default_browser_entry(self, *, detector=None) -> AppEntry | None:
+        """Return the SINGLE installed AppEntry matching the user's Windows default browser.
+
+        Never opens two browsers. Falls back to the first installed browser in deterministic
+        order (Edge -> Chrome -> Firefox -> any known browser) only when UserChoice is absent.
+        """
+        items = self.entries()
+        if not items:
+            return None
+        detect_fn = detector if detector is not None else detect_windows_default_browser
+        detected = detect_fn()
+        if detected is not None:
+            _disp, cands = detected
+            cand_set = {_norm(c) for c in cands}
+            for ent in items:
+                keys = {_norm(ent.name), *(_norm(a) for a in ent.aliases)}
+                if cand_set & keys or any(c in k for c in cand_set for k in keys if c):
+                    return ent
+        # Fallback priority when OS default browser registry key is absent: Edge first on Windows, then Chrome/Firefox.
+        for _prefix, _display, cands in _BROWSER_PROGID_MAP:
+            cand_set = {_norm(c) for c in cands}
+            for ent in items:
+                keys = {_norm(ent.name), *(_norm(a) for a in ent.aliases)}
+                if cand_set & keys:
+                    return ent
+        return None
+
+    def resolve_category(self, query: str) -> tuple[str, AppEntry | None] | None:
+        """If `query` names an app category (e.g. '邮箱'/'邮件'/'音乐'/'笔记'), search local
+        installed apps FIRST and return ``(category_label, matched_entry_or_None)``.
+        Returns ``None`` if `query` is not a category query.
+        """
+        q = _norm(query)
+        if not q:
+            return None
+        items = self.entries()
+        for label, triggers, candidates in _CATEGORY_SPECS:
+            if any(q == _norm(t) or _norm(t) in q for t in triggers):
+                cand_norm = [_norm(c) for c in candidates]
+                # Prefer exact candidate match first in priority order.
+                for cand in cand_norm:
+                    for ent in items:
+                        keys = {_norm(ent.name), *(_norm(a) for a in ent.aliases)}
+                        if cand in keys:
+                            return label, ent
+                for cand in cand_norm:
+                    for ent in items:
+                        keys = [_norm(ent.name), *(_norm(a) for a in ent.aliases)]
+                        if any(cand in k for k in keys):
+                            return label, ent
+                return label, None
+        return None
+
     def resolve(self, query: str) -> AppEntry | None:
         q = _norm(query)
         if not q:
             return None
+        # Generic browser request -> ALWAYS resolve strictly to the user's single default browser!
+        if q in BROWSER_GENERIC_TERMS:
+            return self.default_browser_entry()
         terms = {q}
         if q in _SYNONYM_MAP:
             terms.update(_norm(t) for t in _SYNONYM_MAP[q])
@@ -384,7 +524,11 @@ class AppCatalog:
             keys = {_norm(ent.name), *(_norm(a) for a in ent.aliases)}
             if terms & keys:
                 return ent
-        # 2. Prefix or substring match (prefer shortest display name to avoid wrong helper tools).
+        # 2. App-List-First semantic category match (e.g. '邮箱' -> Outlook / Foxmail / 网易邮箱大师).
+        cat = self.resolve_category(q)
+        if cat is not None and cat[1] is not None:
+            return cat[1]
+        # 3. Prefix or substring match (prefer shortest display name to avoid wrong helper tools).
         substring_hits: list[tuple[int, AppEntry]] = []
         for ent in items:
             keys = [_norm(ent.name), *(_norm(a) for a in ent.aliases)]
@@ -395,11 +539,40 @@ class AppCatalog:
         if substring_hits:
             substring_hits.sort(key=lambda pair: pair[0])
             return substring_hits[0][1]
-        # 3. Direct executable on PATH (safe bare names only).
+        # 4. Direct executable on PATH (safe bare names only).
         if all(ch.isalnum() or ch in "._-" for ch in query.strip()):
             resolved = shutil.which(query.strip()) or shutil.which(query.strip() + ".exe")
             if resolved:
                 return AppEntry(Path(resolved).stem, resolved, "exe")
+        return None
+
+    def request_resolution_hint(self, user_text: str) -> str | None:
+        """Build an explicit App-List-First routing hint for the planner/live model based on user_text."""
+        text = (user_text or "").strip()
+        if not text:
+            return None
+        low = text.lower()
+        def_browser = self.default_browser_entry()
+        browser_name = def_browser.name if def_browser is not None else "Microsoft Edge"
+        if any(term in low for term in ("浏览器", "browser")) and not any(
+            spec in low for spec in ("chrome", "谷歌", "firefox", "火狐", "edge", "brave")
+        ):
+            return (
+                f"APP-LIST-FIRST RULE (Browser): The user's single default browser is {browser_name!r}. "
+                f'Use open "{browser_name}" ONCE. NEVER launch Google Chrome and Microsoft Edge together or open a second browser.'
+            )
+        cat = self.resolve_category(text)
+        if cat is not None:
+            label, matched = cat
+            if matched is not None:
+                return (
+                    f"APP-LIST-FIRST RULE ({label}): Checked the user's installed App List and found local app "
+                    f'{matched.name!r}. Prefer launching local app first via open "{matched.name}" before falling back to a web browser.'
+                )
+            return (
+                f"APP-LIST-FIRST RULE ({label}): Checked the user's installed App List — NO local {label} app is installed. "
+                f'Fall back to the web version using ONLY the single default browser via open "{browser_name}" (NEVER launch two browsers).'
+            )
         return None
 
     def launch(self, query: str) -> str | None:
@@ -449,9 +622,18 @@ class AppCatalog:
             names.append(label)
             if len(names) >= max_apps:
                 break
+        def_browser = self.default_browser_entry()
+        browser_line = (
+            f"- Default browser: {def_browser.name} (ALWAYS use this single browser for generic '浏览器'/'browser' or web fallback; NEVER launch two browsers)\n"
+            if def_browser is not None
+            else ""
+        )
         return (
-            "Local Windows App & Capability Mirror (ALWAYS use open \"AppName\" directly to launch apps "
-            "— instant <1s launch, never click Start Menu or taskbar to hunt for apps unless open fails):\n"
+            "Local Windows App & Capability Mirror (APP-LIST-FIRST POLICY: whenever the user asks for an app or "
+            "service like 邮箱/邮件/音乐/笔记/微信, ALWAYS check this Installed Apps list FIRST and launch the matching "
+            "local app via open \"AppName\"; ONLY open the single Default Browser for a web version if no matching "
+            "local app is installed. Never click Start Menu or taskbar to hunt for apps unless open fails):\n"
+            f"{browser_line}"
             f"- Installed apps ({len(items)} indexed): {', '.join(names)}"
         )
 

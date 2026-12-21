@@ -423,9 +423,26 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
 
     if verb == "scroll":
+        cx = (width // 2) if width else 640
+        cy = (height // 2) if height else 360
+        if tokens and tokens[0].lower() in {"up", "down", "left", "right"}:
+            direction = tokens[0].lower()
+            amount = 360
+            if len(tokens) >= 2 and re.fullmatch(_NUM, tokens[1]):
+                raw_n = abs(round(float(tokens[1])))
+                if raw_n > 0:
+                    # Treat small counts (1..30) as scroll notches (~120px each); larger values as pixels.
+                    amount = min(3600, raw_n * 120 if raw_n <= 30 else raw_n)
+            dx = amount if direction == "right" else (-amount if direction == "left" else 0)
+            dy = amount if direction == "down" else (-amount if direction == "up" else 0)
+            return Command("scroll", {"x": cx, "y": cy, "dx": dx, "dy": dy}, f"scroll {cx} {cy} {dx} {dy}", index, source=raw)
         v = _nums(tokens, 4)
         if v is None:
-            return bad("scroll needs X Y DX DY")
+            if len(tokens) == 2:
+                v2 = _nums(tokens, 2)
+                if v2 is not None:
+                    return Command("scroll", {"x": cx, "y": cy, "dx": v2[0], "dy": v2[1]}, f"scroll {cx} {cy} {v2[0]} {v2[1]}", index, source=raw)
+            return bad("scroll needs X Y DX DY (or scroll down/up [N])")
         if not in_bounds(v[0], v[1]):
             return bad("scroll point outside screenshot")
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)

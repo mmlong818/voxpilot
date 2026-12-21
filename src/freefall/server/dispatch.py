@@ -62,7 +62,13 @@ def patch_mean_diff(frame_a, frame_b, point, cmd, radius: int = 8) -> float | No
     return sum(abs(a - b) for a, b in zip(a_bytes, b_bytes)) / len(a_bytes)
 
 
-def window_drifted(expected_fg: dict | None, live_fg: dict | None, *, max_move_px: int = 32) -> str | None:
+def window_drifted(
+    expected_fg: dict | None,
+    live_fg: dict | None,
+    *,
+    max_move_px: int = 32,
+    check_geometry: bool = True,
+) -> str | None:
     """Return a concise Chinese drift reason if the foreground window identity or geometry
     shifted between observation and execution (NOCA Control #2 / #4), else None."""
     if not isinstance(expected_fg, dict) or not isinstance(live_fg, dict):
@@ -77,17 +83,18 @@ def window_drifted(expected_fg: dict | None, live_fg: dict | None, *, max_move_p
         return f"前台窗口已切换（预期「{exp_app or exp_hwnd}」，当前「{live_app or live_hwnd}」）"
     if exp_app and live_app and exp_app.lower() != live_app.lower():
         return f"前台应用已切换（预期「{exp_app}」，当前「{live_app}」）"
-    exp_rect = expected_fg.get("rect")
-    live_rect = live_fg.get("rect")
-    if (
-        isinstance(exp_rect, (list, tuple))
-        and isinstance(live_rect, (list, tuple))
-        and len(exp_rect) == 4
-        and len(live_rect) == 4
-    ):
-        delta = max(abs(int(a) - int(b)) for a, b in zip(exp_rect, live_rect))
-        if delta > max_move_px:
-            return f"目标窗口位置或大小已移动 {delta}px"
+    if check_geometry:
+        exp_rect = expected_fg.get("rect")
+        live_rect = live_fg.get("rect")
+        if (
+            isinstance(exp_rect, (list, tuple))
+            and isinstance(live_rect, (list, tuple))
+            and len(exp_rect) == 4
+            and len(live_rect) == 4
+        ):
+            delta = max(abs(int(a) - int(b)) for a, b in zip(exp_rect, live_rect))
+            if delta > max_move_px:
+                return f"目标窗口位置或大小已移动 {delta}px"
     return None
 
 
@@ -111,8 +118,8 @@ def _live_fg_window(session) -> dict | None:
 
 
 def stale(cmd, frame, latest, now):
-    if cmd.verb in ELEMENT_REF_VERBS:
-        return False  # the client re-reads the element itself before acting
+    if cmd.verb in ELEMENT_REF_VERBS or cmd.verb == "scroll":
+        return False  # elements re-read themselves; scroll on animated webpages should never false-fail
     point = target(cmd, frame)
     if not point or latest is frame or now - frame.t <= 1.5:
         return False
@@ -372,10 +379,14 @@ class WireSink(Executor):
                         return ExecResult(cmd, error=f"app_cage_blocked: foreground={active_app!r} allowed={caged!r}")
 
             # NOCA Control #2 (Observation-Bound Preflight): verify the foreground window
-            # identity & geometry still match the observed frame right before mutating OS input.
+            # identity (and geometry for coordinate-targeted clicks/drags) still match the observed frame.
             if self.live and cmd.verb in MUTATING and cmd.verb != "open":
                 expected_fg = frame.meta.get("fg_window") if frame is not None else None
-                drift = window_drifted(expected_fg, _live_fg_window(s))
+                drift = window_drifted(
+                    expected_fg,
+                    _live_fg_window(s),
+                    check_geometry=cmd.verb in {"click", "double", "drag"},
+                )
                 if drift:
                     return ExecResult(cmd, error=f"observation_stale: 动作前环境校验拦截（{drift}），已重新看屏")
 
@@ -437,7 +448,11 @@ class WireSink(Executor):
                     return ExecResult(cmd, error="user_took_control: 用户已接管输入，在途动作已拦截")
                 if cmd.verb in MUTATING and cmd.verb != "open":
                     expected_fg = frame.meta.get("fg_window") if frame is not None else None
-                    drift = window_drifted(expected_fg, _live_fg_window(s))
+                    drift = window_drifted(
+                        expected_fg,
+                        _live_fg_window(s),
+                        check_geometry=cmd.verb in {"click", "double", "drag"},
+                    )
                     if drift:
                         return ExecResult(cmd, error=f"observation_stale: 动作前环境校验拦截（{drift}），已重新看屏")
             res = await super().execute(cmd, frame)

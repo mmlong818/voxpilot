@@ -8,9 +8,9 @@ from ..types import Frame
 _MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it works in every mode); never use Spotlight (cmd+space) or cmd+tab for that.
 - Prefer keyboard shortcuts: cmd+l focuses a browser address bar, cmd+t opens a new tab.
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
-_WINDOWS_SHORTCUTS = """- To launch or switch to an app, ALWAYS write open "App Name" directly (instant launch via local app mirror); NEVER click the taskbar or press win to search the Start Menu unless open fails.
-- Use ctrl+l for the browser address bar, ctrl+t for a new tab, ctrl+w to close a tab, alt+tab to switch apps, and alt+f4 to close a window.
-- Use ctrl+c, ctrl+v and ctrl+z for copy, paste and undo; ctrl+= and ctrl+- to zoom. Delete removes the next character, backspace the previous one.
+_WINDOWS_SHORTCUTS = """- APP-LIST-FIRST RULE: When the user asks to open an app or service (e.g. 邮箱/邮件, 音乐, 笔记, 微信), ALWAYS check the Local Windows App Mirror FIRST and call open "AppName" directly. ONLY open the user's single Default Browser for a web version if no matching local app is installed. NEVER launch two different browsers (never open Chrome and Edge together).
+- NEVER click the taskbar or press win to search the Start Menu to launch an app unless open fails.
+- Basic operations MUST work reliably: use `scroll down` / `scroll up` / `scroll X Y DX DY` (or `press pagedown`/`press pageup`), `press ctrl+r` or `press f5` to refresh, `press ctrl+l` for address bar, `press ctrl+t` for new tab, `press ctrl+w` to close tab, `press ctrl+a` to select all, `press ctrl+c`/`ctrl+v`/`ctrl+z` for copy/paste/undo, `press ctrl+=`/`ctrl+-` to zoom, `press alt+tab` to switch windows, `press alt+f4` to close a window, and `type "text"` to type into the focused field.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
 
 _TEMPLATE = """You are VoxPilot, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.

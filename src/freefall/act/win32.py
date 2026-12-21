@@ -223,8 +223,40 @@ class Win32Backend:
             time.sleep(e.ms / 1000.0)
             return
         if e.kind in {"mouse_move", "mouse_drag", "mouse_down", "mouse_up", "scroll"}:
+            if e.kind == "scroll":
+                self._ensure_target_window_focused()
+                char_delay = float(getattr(self, "_char_delay_s", 0.0) or 0.0)
+                if char_delay > 0:
+                    if e.x is not None and e.y is not None:
+                        self._dispatch(self._move_inputs(e.x, e.y))
+                        time.sleep(0.015)
+                    # Send wheel deltas in smooth chunks (<= 3 lines per SendInput) so
+                    # Chromium/Edge/Electron pages never drop a single large wheel burst.
+                    rem_y = int(e.dy or 0)
+                    rem_x = int(e.dx or 0)
+                    while rem_y != 0 or rem_x != 0:
+                        step_y = max(-3, min(3, rem_y)) if rem_y else 0
+                        step_x = max(-3, min(3, rem_x)) if rem_x else 0
+                        wheel_inputs: list[INPUT] = []
+                        if step_y:
+                            wheel_inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=_clamp_wheel(step_y)))
+                            rem_y -= step_y
+                        if step_x:
+                            wheel_inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=_clamp_wheel(-step_x)))
+                            rem_x -= step_x
+                        self._dispatch(wheel_inputs)
+                        if rem_y or rem_x:
+                            time.sleep(0.012)
+                    return
+                inputs = self._move_inputs(e.x, e.y) if (e.x is not None and e.y is not None) else []
+                if e.dy:
+                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=_clamp_wheel(e.dy)))
+                if e.dx:
+                    inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=_clamp_wheel(-e.dx)))
+                self._dispatch(inputs)
+                return
             inputs: list[INPUT] = []
-            # Mouse down/up and scroll act at the cursor: position it first when
+            # Mouse down/up act at the cursor: position it first when
             # the event carries coordinates, matching QuartzBackend's placement.
             if e.x is not None and e.y is not None:
                 inputs += self._move_inputs(e.x, e.y)
@@ -236,14 +268,6 @@ class Win32Backend:
                 if e.button not in BUTTON_UP:
                     raise ValueError(f"unknown mouse button {e.button!r}")
                 inputs.append(_mouse_input(BUTTON_UP[e.button]))
-            elif e.kind == "scroll":
-                # OSEvent scroll deltas are CGEvent line units: vertical negative
-                # = down (Windows wheel negative = down), horizontal positive =
-                # left (Windows HWHEEL positive = right).
-                if e.dy:
-                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=_clamp_wheel(e.dy)))
-                if e.dx:
-                    inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=_clamp_wheel(-e.dx)))
             self._dispatch(inputs)
             return
         if e.kind in {"key_down", "key_up"}:

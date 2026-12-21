@@ -36,10 +36,14 @@ Act with tools as soon as the request is clear, even mid-sentence; harmless step
 
 Tools:
 - act(lines): run command lines in order, one per item:
-    click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       open "AppName"    wait 300
-  @"target" is a short description of a visible element ("search field", "Search button", "second result"); VoxPilot locates it. A ref from find (@t1) also works. Never write pixel coordinates.
-  To open any app, ALWAYS call act(["open \"AppName\""]) directly — it launches instantly from the local app mirror; never click the Start Menu or taskbar to hunt for apps unless open fails.
+    click @"target"    double @"target"    move @"target"
+    scroll down        scroll up           scroll down 5      scroll @"area" 0 360
+    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+r (refresh)
+    press {"ctrl" if sys.platform == "win32" else "cmd"}+a (select all)   press {"ctrl" if sys.platform == "win32" else "cmd"}+c / +v   press pagedown / pageup
+    open "AppName"     wait 300
+  @"target" is a short description of a visible element ("search field", "Search button", "second result"); VoxPilot locates it. A ref from find (@t1) also works. Never write pixel coordinates for clicks.
+  For scrolling a webpage or document, ALWAYS prefer `scroll down` / `scroll up` (or `scroll down 5` / `press pagedown`) directly — it works reliably on any page without needing a named UI element.
+  APP-LIST-FIRST RULE: When the user asks to open an app or service (e.g. 浏览器, 邮箱/邮件, 音乐, 微信, 计算器), ALWAYS check the Local Installed Apps list below FIRST and call `act(["open \"AppName\""])` directly. Only open the user's single Default Browser for a web version if no matching local app is installed. NEVER launch two different browsers (never open Chrome and Edge together).
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -518,26 +522,54 @@ class LiveAgent:
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
+        frame = self.s.ring.newest()
+        fw = frame.width if frame else None
+        fh = frame.height if frame else None
+        is_scroll = line.lstrip().lower().startswith("scroll")
         m = REF.search(line)
         if m:
             desc = m.group(1) or m.group(2)
             if desc:
                 f = await self.resolver.find(desc)
                 if f is None:
-                    return None, f"could not find {desc!r} on screen"
-                self._ref(f)
+                    if is_scroll:
+                        # Scrolling a generic area (e.g. @"webpage" / @"页面") should never fail
+                        # just because the page isn't a named button: scroll at screen center.
+                        cx = (fw // 2) if fw else 640
+                        cy = (fh // 2) if fh else 360
+                        line = line[: m.start()] + f"{cx} {cy}" + line[m.end():]
+                    else:
+                        return None, f"could not find {desc!r} on screen"
+                else:
+                    self._ref(f)
+                    line = line[: m.start()] + f"{f.x} {f.y}" + line[m.end():]
             else:
                 f = self.refs.get(m.group(3))
                 if f is None:
-                    return None, f"unknown ref {m.group(3)}"
-            return line[: m.start()] + f"{f.x} {f.y}" + line[m.end():], None
-        frame = self.s.ring.newest()
-        p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
+                    if is_scroll:
+                        cx = (fw // 2) if fw else 640
+                        cy = (fh // 2) if fh else 360
+                        line = line[: m.start()] + f"{cx} {cy}" + line[m.end():]
+                    else:
+                        return None, f"unknown ref {m.group(3)}"
+                else:
+                    line = line[: m.start()] + f"{f.x} {f.y}" + line[m.end():]
+        p = parse_line(line, width=fw, height=fh)
         if isinstance(p, Rejected):
             return None, f"bad line {line!r}: {p.reason}"
         if p is None:
             return None, f"not a command: {line!r}"
-        if p.verb in POINTER:
+        if p.verb == "scroll":
+            dx = int(p.args["dx"])
+            dy = int(p.args["dy"])
+            # Live models sometimes emit small wheel-notch counts (e.g. `scroll @"page" 0 5`).
+            # Convert small notch counts (1..20) into visible pixel deltas (~120 px per notch).
+            if 1 <= abs(dx) <= 20:
+                dx = max(-3600, min(3600, dx * 120))
+            if 1 <= abs(dy) <= 20:
+                dy = max(-3600, min(3600, dy * 120))
+            return f"scroll {p.args['x']} {p.args['y']} {dx} {dy}", None
+        if not m and p.verb in POINTER:
             x, y = p.args.get("x", p.args.get("x1")), p.args.get("y", p.args.get("y1"))
             near = any(abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
             if not near:
