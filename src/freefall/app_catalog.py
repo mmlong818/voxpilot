@@ -573,6 +573,25 @@ class AppCatalog:
                 f"APP-LIST-FIRST RULE ({label}): Checked the user's installed App List — NO local {label} app is installed. "
                 f'Fall back to the web version using ONLY the single default browser via open "{browser_name}" (NEVER launch two browsers).'
             )
+        # Check EVERY installed app in the user's App List against user_text so local apps
+        # ALWAYS take priority over searching the web!
+        norm_text = _norm(text)
+        best_match: tuple[int, AppEntry] | None = None
+        for ent in self.entries():
+            if _norm(ent.name) in BROWSER_GENERIC_TERMS:
+                continue
+            for k in (ent.name, *ent.aliases):
+                nk = _norm(k)
+                if len(nk) < 2 or nk in {"app", "exe", "web", "设置", "文件"}:
+                    continue
+                if nk in norm_text and (best_match is None or len(nk) > best_match[0]):
+                    best_match = (len(nk), ent)
+        if best_match is not None:
+            ent = best_match[1]
+            return (
+                f"APP-LIST-FIRST MATCH: Local app {ent.name!r} IS installed in the user's App List. "
+                f'Launch it directly via open "{ent.name}" FIRST — DO NOT search for it in a web browser.'
+            )
         return None
 
     def launch(self, query: str) -> str | None:
@@ -602,14 +621,16 @@ class AppCatalog:
             return f"open_failed: {type(exc).__name__}: {exc}"
         return f"open_not_found: {query}"
 
-    def prompt_summary(self, max_apps: int = 45) -> str:
+    def prompt_summary(self, max_apps: int = 90) -> str:
         """Compact capability + installed-app mirror string for model prompts."""
         items = self.entries()
         if not items:
             return ""
+        kind_rank = {"lnk": 0, "exe": 1, "aumid": 2, "uri": 3}
+        ordered = sorted(items, key=lambda e: (kind_rank.get(e.kind, 4), e.name.lower()))
         names: list[str] = []
         seen: set[str] = set()
-        for ent in items:
+        for ent in ordered:
             label = ent.name
             if ent.aliases:
                 en = next((a for a in ent.aliases if a.isascii() and a.lower() != ent.name.lower()), None)

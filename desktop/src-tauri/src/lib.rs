@@ -284,6 +284,18 @@ fn set_compact_window(
 }
 
 #[tauri::command]
+fn set_dock_height(app: tauri::AppHandle, height: f64) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    let clamped_h = height.clamp(CAPSULE_WINDOW_SIZE.1, 420.0).ceil();
+    win.set_always_on_top(true).map_err(|e| e.to_string())?;
+    win.set_size(Size::Logical(LogicalSize::new(CAPSULE_WINDOW_SIZE.0, clamped_h)))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 fn snap_dock_position(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
@@ -530,6 +542,7 @@ pub fn run() {
             download_and_install_update,
             get_update_progress,
             set_compact_window,
+            set_dock_height,
             snap_dock_position,
             set_capture_shield,
             launch_clean_browser,

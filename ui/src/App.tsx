@@ -28,6 +28,7 @@ import {
   saveUpdateToken,
   setCaptureShield,
   setCompactWindow,
+  setDockHeight,
   setOnboardingCompleted,
   snapDockPosition,
   startLocalBrain,
@@ -184,7 +185,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.24",
+    appVersion: "0.3.25",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -273,12 +274,54 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Keep Tauri floating dock compact when idle and expanded when Onboarding / Settings / Safety Review opens.
+  const dockAnchorRef = useRef<HTMLDivElement | null>(null);
+  const lastDockHeightRef = useRef<number>(0);
+
+  // Keep Tauri floating dock expanded for Onboarding / Settings, and dynamically auto-fit
+  // its height in compact mode so the bottom reply bubble / progress pill / safety card
+  // is NEVER clipped in half (including on very first startup).
   useEffect(() => {
     if (!runtime.supportsCompactWindow) return;
-    const expanded = onboardingOpen || settingsOpen || Boolean(state.pendingConfirm);
-    void setCompactWindow(!expanded);
-  }, [runtime.supportsCompactWindow, onboardingOpen, settingsOpen, state.pendingConfirm]);
+    const expanded = onboardingOpen || settingsOpen;
+    if (expanded) {
+      lastDockHeightRef.current = 0;
+      void setCompactWindow(false);
+      return;
+    }
+
+    const syncDockHeight = () => {
+      const el = dockAnchorRef.current;
+      const measured = el ? Math.ceil(el.getBoundingClientRect().height) + 22 : 84;
+      const target = Math.max(84, Math.min(420, measured));
+      if (Math.abs(target - lastDockHeightRef.current) >= 2) {
+        lastDockHeightRef.current = target;
+        void setDockHeight(target);
+      }
+    };
+
+    // Measure immediately on mount/state change and once more after font/layout settle.
+    const rafId = window.requestAnimationFrame(syncDockHeight);
+    const settleTimer = window.setTimeout(syncDockHeight, 120);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && dockAnchorRef.current) {
+      ro = new ResizeObserver(syncDockHeight);
+      ro.observe(dockAnchorRef.current);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(settleTimer);
+      ro?.disconnect();
+    };
+  }, [
+    runtime.supportsCompactWindow,
+    onboardingOpen,
+    settingsOpen,
+    state.lastReply,
+    state.taskProgress,
+    state.demoState?.recording,
+    state.pendingConfirm,
+    replySize,
+  ]);
 
   // Auto-expire ink annotations (e.g. blue #4285ff find circles with ttl_ms=900) so nothing lingers on screen.
   useEffect(() => {
@@ -459,24 +502,34 @@ export const App: React.FC = () => {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
       micStreamRef.current = stream;
       const ctx = new AudioContext();
       audioCtxRef.current = ctx;
       const source = ctx.createMediaStreamSource(stream);
       const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const silentSink = ctx.createGain();
+      silentSink.gain.value = 0;
       processor.onaudioprocess = (ev) => {
         const samples = ev.inputBuffer.getChannelData(0);
         const pcm16 = float32ToPcm16_24k(samples, ctx.sampleRate);
         clientRef.current?.sendAudioChunk(pcm16);
       };
       source.connect(processor);
-      processor.connect(ctx.destination);
+      processor.connect(silentSink);
+      silentSink.connect(ctx.destination);
       if (hasCloudLiveKey && state.connection === "connected") {
         liveMicModeRef.current = true;
-        const preferredLive = hasOpenAiKey
-          ? "openai-realtime:gpt-realtime-2.1"
-          : "gemini-live:gemini-4-live";
+        // Let the Brain honor the user's configured live_engine (gpt-live-1.2 / gpt-realtime-2.1)
+        // when OpenAI is connected, instead of hardcoding a single model.
+        const preferredLive = hasOpenAiKey ? undefined : "gemini-live:gemini-4-live";
         clientRef.current?.startLive(preferredLive);
         dispatch({
           type: "set_reply",
@@ -970,7 +1023,7 @@ export const App: React.FC = () => {
 
   return (
     <div className={`sd-shell ${isDesktopTransparent ? "is-desktop-transparent" : ""}`}>
-      <div className={`sd-dock-anchor pos-${dockPosition}`}>
+      <div ref={dockAnchorRef} className={`sd-dock-anchor pos-${dockPosition}`}>
         {onboardingOpen ? (
           <SkydiveOnboarding
             connection={state.connection}

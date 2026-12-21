@@ -189,7 +189,9 @@ class ProviderGrounder:
         msgs = [Message("system", "You are a GUI grounding model. Output one command line only."), Message("user", prompt)]
         text = ""
         self.calls += 1
-        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=60):
+        # Use 512 tokens so reasoning-capable vision models (e.g. gpt-6.1-terra)
+        # never hit response.incomplete before emitting `click X Y`.
+        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=512):
             text += chunk
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0
@@ -267,7 +269,9 @@ class Resolver:
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
+        ax_tries = 0
         while self.ax_query is not None:
+            ax_tries += 1
             try:
                 cands = await self.ax_query()
             except Exception:
@@ -281,9 +285,14 @@ class Resolver:
                 c, s = m
                 self.stats["ax"] += 1
                 return self._found(c, "ax", t0, s)
+            # When we already have a visual grounder and AX returned elements that didn't
+            # match (common for webpage links/videos inside Chromium), retry at most once
+            # instead of stalling 1.5s before falling back to vision grounding.
+            if self.grounder is not None and cands and ax_tries >= 2:
+                break
             if time.perf_counter() >= deadline:
                 break
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.2)
         if cands and self.chooser is not None:
             c = await self._choose(target, cands)
             if c is not None:

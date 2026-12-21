@@ -229,7 +229,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.24",
+    appVersion: "0.3.25",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -455,6 +455,17 @@ export async function setCompactWindow(compact: boolean): Promise<void> {
     await tauri.invoke<void>("set_compact_window", { compact });
   } catch {
     // Non-fatal on web or unsupported window managers.
+  }
+}
+
+export async function setDockHeight(height: number): Promise<void> {
+  const tauri = getTauri();
+  if (!tauri) return;
+  const target = Math.max(84, Math.min(420, Math.ceil(height)));
+  try {
+    await tauri.invoke<void>("set_dock_height", { height: target });
+  } catch {
+    // Fallback for older Tauri shells if set_dock_height is unavailable.
   }
 }
 

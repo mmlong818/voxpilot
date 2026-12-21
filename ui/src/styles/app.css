@@ -401,11 +401,13 @@ html[data-transparent="true"] #root {
   box-shadow: var(--sd-shadow);
   padding: 9px 13px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
   font-size: 12.5px;
-  line-height: 1.45;
+  line-height: 1.5;
+  max-height: 220px;
+  overflow-y: auto;
 }
 
 .sd-reply-bubble.is-style-dark {

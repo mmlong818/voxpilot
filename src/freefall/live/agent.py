@@ -139,27 +139,31 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
 
 
 class AdaptiveVAD:
-    """Noise-adaptive Voice Activity Detector (ignores steady laptop fan hum & silence).
+    """Noise-adaptive Voice Activity Detector (ignores steady laptop fan hum & transient clicks).
 
-    Learns ambient background noise via an exponential moving average while quiet
-    and keeps a short hangover window after speech ends so trailing syllables are
-    never clipped. Lets VoxPilot avoid streaming idle silence to cloud APIs.
+    Learns ambient background noise via an exponential moving average while quiet,
+    requires `min_speech_chunks` consecutive voiced frames before opening the gate
+    (rejecting single mouse clicks / keyboard taps), and keeps a short hangover
+    window after speech ends so trailing syllables are never clipped.
     """
 
     def __init__(
         self,
         *,
-        base_threshold: float = 0.012,
-        snr_ratio: float = 2.6,
-        hangover_s: float = 0.65,
+        base_threshold: float = 0.018,
+        snr_ratio: float = 3.0,
+        hangover_s: float = 0.55,
         alpha: float = 0.08,
+        min_speech_chunks: int = 2,
     ) -> None:
         self.base_threshold = base_threshold
         self.snr_ratio = snr_ratio
         self.hangover_s = hangover_s
         self.alpha = alpha
-        self.noise_floor = 0.003
+        self.min_speech_chunks = max(1, int(min_speech_chunks))
+        self.noise_floor = 0.004
         self._last_speech_t = -1e9
+        self._voiced_streak = 0
 
     @property
     def threshold(self) -> float:
@@ -168,13 +172,17 @@ class AdaptiveVAD:
     def process(self, pcm: bytes, now: float) -> tuple[bool, bool]:
         """Return `(should_send, is_active_speech)` for one PCM chunk."""
         rms = pcm_rms(pcm)
-        active = rms > self.threshold
-        if active:
-            self._last_speech_t = now
-            return True, True
+        in_hangover = (now - self._last_speech_t) <= self.hangover_s
+        if rms > self.threshold:
+            self._voiced_streak += 1
+            clear_speech = rms >= max(self.threshold * 1.8, 0.04)
+            if in_hangover or clear_speech or self._voiced_streak >= self.min_speech_chunks:
+                self._last_speech_t = now
+                return True, True
+            return False, False
+        self._voiced_streak = 0
         # Adapt background noise floor slowly while non-speech (handles fan hum).
         self.noise_floor = (1.0 - self.alpha) * self.noise_floor + self.alpha * min(rms, 0.08)
-        in_hangover = (now - self._last_speech_t) <= self.hangover_s
         return in_hangover, False
 
 
@@ -257,7 +265,7 @@ class LiveAgent:
                 from ..app_catalog import get_app_catalog
                 from ..memory import get_memory_hub
 
-                catalog_hint = get_app_catalog(self.s.cfg.data_dir).prompt_summary()
+                catalog_hint = get_app_catalog(self.s.cfg.data_dir).prompt_summary(max_apps=90)
                 if catalog_hint:
                     prompt = prompt + "\n\n" + catalog_hint
                 active_app = self.s._current_app_name() if hasattr(self.s, "_current_app_name") else ""
@@ -454,7 +462,16 @@ class LiveAgent:
             self.tasks.add(t)
             t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_in":
-            self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            raw_text = (self.user_text + ev.text) if not ev.final else ev.text
+            if ev.final:
+                from ..audio.stt import clean_transcript
+
+                cleaned = clean_transcript(raw_text)
+                self.user_text = cleaned
+                if not cleaned:
+                    return
+            else:
+                self.user_text = raw_text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
         elif ev.kind == "transcript_out":

@@ -133,6 +133,9 @@ class OpenAIResponses:
                             self.timing.input_tokens = usage.get("input_tokens")
                             self.timing.output_tokens = usage.get("output_tokens")
                             return
+                        elif kind == "response.incomplete" and yielded:
+                            self.timing.mark_done()
+                            return
                         elif kind in (
                             "error",
                             "response.failed",

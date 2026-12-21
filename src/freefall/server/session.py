@@ -655,8 +655,10 @@ class Session:
 
     async def listen(self, pcm):
         try:
+            from ..audio.stt import clean_transcript
+
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
-            cleaned = text.strip()
+            cleaned = clean_transcript(text)
             if cleaned and not self.guard_tripped():
                 await self.emit("live.transcript", role="user", text=cleaned, final=True)
                 await self.start(cleaned)
@@ -1694,12 +1696,12 @@ class Session:
         if grounder_spec:
             try:
                 grounder_cfg = cfg
-                if not getattr(cfg, "reasoning_effort", ""):
-                    eff = "none" if self.model_speed == "fastest" else "low"
-                    try:
-                        grounder_cfg = replace(cfg, reasoning_effort=eff)
-                    except TypeError:
-                        grounder_cfg = cfg
+                # Grounding only outputs one `click X Y` line: always use reasoning_effort="none"
+                # so gpt-6.1-terra responds in ~300ms and never spends max_output_tokens on reasoning.
+                try:
+                    grounder_cfg = replace(cfg, reasoning_effort="none")
+                except TypeError:
+                    grounder_cfg = cfg
                 grounder = ProviderGrounder(grounder_spec, grounder_cfg)
             except Exception:
                 grounder = None

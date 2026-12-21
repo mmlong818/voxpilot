@@ -201,6 +201,8 @@ class Executor:
                 continue
             if self.live and prev is not None and prev.kind == "mouse_move" and ev.kind == "mouse_down":
                 await asyncio.sleep(0.015)  # let the target see hover before the press
+            elif self.live and prev is not None and prev.kind == "mouse_down" and ev.kind == "mouse_up":
+                await asyncio.sleep(0.025)  # realistic click hold so Chromium/web links never drop 0ms clicks
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
                 break
