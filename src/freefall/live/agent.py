@@ -150,18 +150,18 @@ class AdaptiveVAD:
     def __init__(
         self,
         *,
-        base_threshold: float = 0.018,
-        snr_ratio: float = 3.0,
-        hangover_s: float = 0.55,
+        base_threshold: float = 0.010,
+        snr_ratio: float = 2.4,
+        hangover_s: float = 1.25,
         alpha: float = 0.08,
-        min_speech_chunks: int = 2,
+        min_speech_chunks: int = 1,
     ) -> None:
         self.base_threshold = base_threshold
         self.snr_ratio = snr_ratio
         self.hangover_s = hangover_s
         self.alpha = alpha
         self.min_speech_chunks = max(1, int(min_speech_chunks))
-        self.noise_floor = 0.004
+        self.noise_floor = 0.003
         self._last_speech_t = -1e9
         self._voiced_streak = 0
 
@@ -175,7 +175,7 @@ class AdaptiveVAD:
         in_hangover = (now - self._last_speech_t) <= self.hangover_s
         if rms > self.threshold:
             self._voiced_streak += 1
-            clear_speech = rms >= max(self.threshold * 1.8, 0.04)
+            clear_speech = rms >= max(self.threshold * 1.8, 0.03)
             if in_hangover or clear_speech or self._voiced_streak >= self.min_speech_chunks:
                 self._last_speech_t = now
                 return True, True

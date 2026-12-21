@@ -185,7 +185,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.25",
+    appVersion: "0.3.26",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -512,24 +512,30 @@ export const App: React.FC = () => {
       });
       micStreamRef.current = stream;
       const ctx = new AudioContext();
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
       audioCtxRef.current = ctx;
       const source = ctx.createMediaStreamSource(stream);
       const processor = ctx.createScriptProcessor(4096, 1, 1);
-      const silentSink = ctx.createGain();
-      silentSink.gain.value = 0;
       processor.onaudioprocess = (ev) => {
         const samples = ev.inputBuffer.getChannelData(0);
         const pcm16 = float32ToPcm16_24k(samples, ctx.sampleRate);
         clientRef.current?.sendAudioChunk(pcm16);
       };
       source.connect(processor);
-      processor.connect(silentSink);
-      silentSink.connect(ctx.destination);
+      // ScriptProcessorNode outputs all zeros by default; connect directly so WebView2 never
+      // optimizes out or suspends onaudioprocess behind a zero-gain node.
+      processor.connect(ctx.destination);
       if (hasCloudLiveKey && state.connection === "connected") {
         liveMicModeRef.current = true;
-        // Let the Brain honor the user's configured live_engine (gpt-live-1.2 / gpt-realtime-2.1)
-        // when OpenAI is connected, instead of hardcoding a single model.
-        const preferredLive = hasOpenAiKey ? undefined : "gemini-live:gemini-4-live";
+        // Default to the proven OpenAI Realtime endpoint (gpt-realtime-2.1) with text
+        // transcripts; use gpt-live-1.2 only when explicitly selected in Settings.
+        const preferredLive = hasOpenAiKey
+          ? prefsRef.current.live_engine === "gpt-live-1.2"
+            ? "openai-live:gpt-live-1.2"
+            : "openai-realtime:gpt-realtime-2.1"
+          : "gemini-live:gemini-4-live";
         clientRef.current?.startLive(preferredLive);
         dispatch({
           type: "set_reply",

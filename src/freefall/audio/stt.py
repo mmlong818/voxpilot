@@ -60,9 +60,9 @@ def trim_silence_pcm16(
     pcm: bytes,
     rate: int,
     *,
-    threshold: float = 0.015,
-    min_voiced_ms: float = 120.0,
-    pad_ms: float = 180.0,
+    threshold: float = 0.008,
+    min_voiced_ms: float = 60.0,
+    pad_ms: float = 220.0,
 ) -> bytes:
     """Strip leading/trailing silence from 16-bit mono PCM; return b'' if too little speech."""
     if not pcm or rate <= 0:

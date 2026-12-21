@@ -65,24 +65,22 @@ def test_trim_silence_pcm16_drops_silence_and_clicks_but_keeps_speech():
     assert 0 < len(trimmed) < len(speech)
 
 
-def test_adaptive_vad_rejects_single_click_and_opens_on_real_speech():
+def test_adaptive_vad_passes_quiet_and_clear_speech_and_keeps_long_hangover():
     vad = AdaptiveVAD()
-    quiet = _pcm_tone(0.08, 100)
-    faint_click = _pcm_tone(0.08, 900)  # ~0.027 RMS borderline click/tap
+    quiet_bg = _pcm_tone(0.08, 80)
+    normal_speech = _pcm_tone(0.08, 900)  # ~0.027 RMS normal laptop mic speech
     clear_speech = _pcm_tone(0.08, 5000)
 
     # Quiet background stays closed.
-    assert vad.process(quiet, 1.0) == (False, False)
-    # Single borderline click does NOT open gate (min_speech_chunks=2).
-    assert vad.process(faint_click, 1.1) == (False, False)
-    # Followed by quiet -> streak resets.
-    assert vad.process(quiet, 1.2) == (False, False)
-    # Two consecutive borderline voiced chunks -> opens cleanly!
-    assert vad.process(faint_click, 2.0) == (False, False)
-    assert vad.process(faint_click, 2.1) == (True, True)
-    # Clear speech triggers immediately with zero syllable clipping.
+    assert vad.process(quiet_bg, 1.0) == (False, False)
+    # Normal laptop mic speech triggers immediately with zero dropped syllables.
+    assert vad.process(normal_speech, 2.0) == (True, True)
+    # Trailing silence stays open for >= 1.0s so OpenAI server_vad always detects speech_stopped!
+    assert vad.process(quiet_bg, 2.8) == (True, False)
+    assert vad.process(quiet_bg, 3.5) == (False, False)
+    # Clear speech also triggers immediately.
     vad2 = AdaptiveVAD()
-    assert vad2.process(clear_speech, 3.0) == (True, True)
+    assert vad2.process(clear_speech, 4.0) == (True, True)
 
 
 def test_provider_grounder_uses_512_max_tokens_and_locates_webpage_click():
@@ -144,11 +142,13 @@ def test_app_catalog_matches_any_installed_app_over_web_search(tmp_path):
     assert "DO NOT search for it in a web browser" in hint
 
 
-def test_openai_realtime_vad_uses_stricter_noise_threshold():
+def test_openai_realtime_vad_never_deadlocks_with_adaptive_vad_hangover():
     from freefall.live import TOOLS
 
     backend = OpenAIRealtimeBackend(api_key="sk-test")
     s = backend.session_update("sys", TOOLS)["session"]
     vad = s["audio"]["input"]["turn_detection"]
-    assert vad["threshold"] >= 0.6
-    assert vad["silence_duration_ms"] >= 550
+    assert 0.45 <= vad["threshold"] <= 0.58
+    # Critical invariant: AdaptiveVAD hangover MUST exceed server_vad silence_duration_ms
+    # by at least 500ms so OpenAI always sees enough trailing silence to fire speech_stopped!
+    assert AdaptiveVAD().hangover_s * 1000 >= vad["silence_duration_ms"] + 500

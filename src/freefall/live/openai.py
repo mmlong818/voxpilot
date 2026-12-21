@@ -86,9 +86,9 @@ class OpenAIRealtimeBackend:
             "format": {"type": "audio/pcm", "rate": 24000},
             "turn_detection": {
                 "type": "server_vad",
-                "threshold": 0.65,
-                "prefix_padding_ms": 250,
-                "silence_duration_ms": max(int(self.silence_ms or 300), 550),
+                "threshold": 0.52,
+                "prefix_padding_ms": 300,
+                "silence_duration_ms": max(int(self.silence_ms or 300), 420),
                 "create_response": True,
                 "interrupt_response": True,
             },
