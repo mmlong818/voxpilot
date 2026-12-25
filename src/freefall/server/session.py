@@ -129,6 +129,9 @@ class Session:
         self._active_input_revision = 0
         self._scheduler_task = None
         self._active_schedule_id = None
+        self._live_reconnect_task = None
+        self._live_reconnect_provider: str | None = None
+        self._live_pending_texts: list[str] = []
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
@@ -711,15 +714,29 @@ class Session:
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
                 text = d["text"]
-                if self.live is not None:
+                reconnecting = (
+                    self.live is None
+                    and self._live_reconnect_task is not None
+                    and not self._live_reconnect_task.done()
+                )
+                if self.live is not None or reconnecting:
                     cleaned_stop = text.strip().rstrip(" .!。！？").lower()
                     if cleaned_stop in {"停", "停止", "停下", "别动", "暂停", "stop", "cancel", "halt"}:
+                        self._cancel_live_reconnect()
                         await self.stop()
                         await self.live_stop()
                         if self.host_exec:
                             await self.emit("say", text="已立即停止当前操作。")
                     elif not text.strip():
                         raise ValueError("empty task")
+                    elif reconnecting:
+                        cleaned_txt = text.strip()[:400]
+                        if len(self._live_pending_texts) < 5:
+                            self._live_pending_texts.append(cleaned_txt)
+                        await self.emit(
+                            "say",
+                            text="实时语音正在自动重连，已记住这条指令，连上后立即执行…",
+                        )
                     else:
                         intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
                         if intent is not None and not (self.job and not self.job.done()):
@@ -747,6 +764,7 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
+                self._cancel_live_reconnect()
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
@@ -1080,6 +1098,15 @@ class Session:
         def _emit_task_progress(prog: dict) -> None:
             self._schedule_host_coro(self.emit("task.progress", **prog))
 
+        checkpoint_store = None
+        if planning and not guide:
+            try:
+                from ..checkpoint import TaskCheckpointStore
+
+                checkpoint_store = TaskCheckpointStore.in_data_dir(self.cfg.data_dir)
+            except Exception:
+                checkpoint_store = None
+
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, provider_cfg),
             decider=decision,
@@ -1099,6 +1126,7 @@ class Session:
                 if (self.host_exec and sys.platform == "win32" and not guide and planning)
                 else None
             ),
+            checkpoint_store=checkpoint_store,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
@@ -1160,6 +1188,12 @@ class Session:
                         )
                 except Exception:
                     pass
+                try:
+                    self_win_hint = self._self_window_exclusion_hint(self.ring.newest())
+                    if self_win_hint:
+                        b.hints.append(self_win_hint)
+                except Exception:
+                    pass
         if hub is not None:
             try:
                 for mh in hub.prompt_hints([active_app] if active_app else [], user_text=user_text):
@@ -1199,6 +1233,49 @@ class Session:
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
         return b
+
+    def _self_window_exclusion_hint(self, frame=None) -> str:
+        """Describe VoxPilot's own floating dock/settings windows in frame px so models never click them."""
+        if sys.platform != "win32" or not self.host_exec:
+            return ""
+        try:
+            from ..act.win32 import own_window_rects_win32
+
+            rects = own_window_rects_win32()
+        except Exception:
+            return ""
+        if not rects:
+            return ""
+        frame = frame or self.ring.newest()
+        mapping = None
+        if frame is not None and getattr(frame, "display", None) is not None:
+            try:
+                from ..act.mapping import Mapping
+
+                mapping = Mapping.for_frame(frame)
+            except Exception:
+                mapping = None
+        boxes = []
+        for left, top, right, bottom in rects[:6]:
+            if mapping is not None:
+                p0 = mapping.to_shot(left, top)
+                p1 = mapping.to_shot(right, bottom)
+                if p0 is None or p1 is None:
+                    continue
+                x0, y0 = int(round(p0[0])), int(round(p0[1]))
+                x1, y1 = int(round(p1[0])), int(round(p1[1]))
+            else:
+                x0, y0, x1, y1 = int(left), int(top), int(right), int(bottom)
+            w, h = max(0, x1 - x0), max(0, y1 - y0)
+            if w > 0 and h > 0:
+                boxes.append(f"({x0},{y0},{w}x{h})")
+        if not boxes:
+            return ""
+        return (
+            "VoxPilot's own floating dock/settings windows occupy these screen regions (x,y,WxH): "
+            + ", ".join(boxes)
+            + ". NEVER click, drag, or target inside VoxPilot's own controls."
+        )
 
     def _refresh_host_elements(self, frame=None) -> None:
         """Scan the Windows foreground window via UIA into `self.elements` (bounded <180ms)."""
@@ -1374,6 +1451,14 @@ class Session:
             self.mode = previous
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        b.checkpoint_key = f"{self.id}_task_{t.id}"
+        if key is not None and b.checkpoint_store is not None:
+            try:
+                handoff = b.checkpoint_store.format_handoff_context(b.checkpoint_key)
+                if handoff:
+                    b.hints.append(handoff)
+            except Exception:
+                pass
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         self.stopped.discard(t.id)
@@ -1729,10 +1814,70 @@ class Session:
         except Exception:
             return None
 
-    async def live_start(self, provider=None):
+    LIVE_RECONNECT_DELAYS = (2.0, 4.0, 8.0)
+
+    def _cancel_live_reconnect(self) -> bool:
+        """Cancel any pending Live Voice auto-reconnect countdown and clear queued text."""
+        task = self._live_reconnect_task
+        self._live_reconnect_task = None
+        self._live_pending_texts.clear()
+        was_active = bool(task is not None and not task.done())
+        if was_active and task is not asyncio.current_task():
+            task.cancel()
+        return was_active
+
+    async def _reconnect_live_loop(self, provider: str | None) -> None:
+        """Skydive-style resilient Live Voice recovery: backoff 2s -> 4s -> 8s, Esc cancels."""
+        delays = tuple(self.LIVE_RECONNECT_DELAYS)
+        total = len(delays)
+        try:
+            for attempt, delay in enumerate(delays, start=1):
+                if self.stopping or self.guard_tripped() or self.live is not None:
+                    return
+                secs = max(1, int(round(delay)))
+                await self.emit(
+                    "live.state",
+                    on=False,
+                    provider=provider or "",
+                    reconnecting=True,
+                    retry_in_s=secs,
+                    attempt=attempt,
+                )
+                await self.emit(
+                    "say",
+                    text=f"实时语音连接暂时断开，{secs} 秒后自动重连（第 {attempt}/{total} 次，按 Esc 取消）…",
+                )
+                await asyncio.sleep(delay)
+                if self.stopping or self.guard_tripped() or self.live is not None:
+                    return
+                try:
+                    await self.live_start(provider, _from_reconnect=True)
+                except Exception:
+                    continue
+                if self.live is not None:
+                    await self.emit("say", text="✓ 实时语音已自动重连恢复。")
+                    return
+            if not self.stopping and self.live is None:
+                self._live_pending_texts.clear()
+                await self.emit(
+                    "live.state",
+                    on=False,
+                    provider=provider or "",
+                    reconnecting=False,
+                    error="实时语音自动重连失败，请重新点击「说话」按钮。",
+                )
+        except asyncio.CancelledError:
+            return
+        finally:
+            if self._live_reconnect_task is asyncio.current_task():
+                self._live_reconnect_task = None
+
+    async def live_start(self, provider=None, *, _from_reconnect: bool = False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
         from ..redact import redact
 
+        if not _from_reconnect:
+            self._cancel_live_reconnect()
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
@@ -1745,7 +1890,8 @@ class Session:
             backend = make_backend(chosen_live, cfg, silence_ms=cfg.live_silence_ms)
         except Exception as exc:
             err = redact(str(exc))[:180]
-            await self.emit("live.state", on=False, provider=chosen_live, error=f"无法开启实时音视频：{err}")
+            if not _from_reconnect:
+                await self.emit("live.state", on=False, provider=chosen_live, error=f"无法开启实时音视频：{err}")
             raise ValueError(f"live session failed to start: {err}")
         grounder = None
         grounder_spec = self._pick_grounder_spec()
@@ -1795,28 +1941,61 @@ class Session:
                     except Exception:
                         pass
                     err = redact(f"{type(fb_exc).__name__}: {fb_exc}")[:180]
-                    await self.emit("live.state", on=False, provider=fallback_spec, error=f"实时音视频连接失败：{err}")
+                    if not _from_reconnect:
+                        await self.emit("live.state", on=False, provider=fallback_spec, error=f"实时音视频连接失败：{err}")
                     raise ValueError("live session failed to start")
             else:
                 err = redact(f"{type(exc).__name__}: {exc}")[:180]
-                await self.emit("live.state", on=False, provider=backend.name, error=f"实时音视频连接失败：{err}")
+                if not _from_reconnect:
+                    await self.emit("live.state", on=False, provider=backend.name, error=f"实时音视频连接失败：{err}")
                 raise ValueError("live session failed to start")
         self.live = agent
+        self._live_reconnect_provider = chosen_live
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
+        if self._live_pending_texts:
+            queued = list(self._live_pending_texts)
+            self._live_pending_texts.clear()
+            for pending_text in queued:
+                try:
+                    await self.emit("live.transcript", role="user", text=pending_text, final=True)
+                    await agent.backend.send_text(pending_text)
+                except Exception:
+                    break
 
     async def live_stop(self, notify=True, *, disconnected=False):
+        was_reconnecting = False
+        if not disconnected:
+            was_reconnecting = self._cancel_live_reconnect()
         agent, self.live = self.live, None
         if agent is None:
+            if notify and not disconnected and was_reconnecting:
+                await self.emit(
+                    "live.state",
+                    on=False,
+                    provider=self._live_reconnect_provider or "",
+                    reconnecting=False,
+                )
             return
         try:
             await agent.close()
         finally:
             # A replacement may have started while the old backend was closing.
             if notify and self.live is None:
-                detail = {"error": "live session closed"} if disconnected else {}
-                await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+                if (
+                    disconnected
+                    and self.host_exec
+                    and not self.stopping
+                    and not self.guard_tripped()
+                ):
+                    target_provider = self._live_reconnect_provider or agent.backend.name
+                    self._live_reconnect_task = asyncio.create_task(
+                        self._reconnect_live_loop(target_provider)
+                    )
+                else:
+                    detail = {"error": "live session closed"} if disconnected else {}
+                    await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -1863,6 +2042,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self._cancel_live_reconnect()
         self.input_revision += 1
         self.audio.clear()
         tools = []
@@ -1891,6 +2071,7 @@ class Session:
 
     async def close(self):
         async with AsyncExitStack() as cleanup:
+            self._cancel_live_reconnect()
             if self._scheduler_task and not self._scheduler_task.done():
                 self._scheduler_task.cancel()
                 await asyncio.gather(self._scheduler_task, return_exceptions=True)

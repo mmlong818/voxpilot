@@ -633,7 +633,10 @@
         "provider": {"type": ["string", "null"]},
         "fps": {"type": ["number", "null"]},
         "audio_rate": {"type": "integer"},
-        "error": {"type": "string"}
+        "error": {"type": "string"},
+        "reconnecting": {"type": "boolean"},
+        "retry_in_s": {"type": "integer"},
+        "attempt": {"type": "integer"}
       },
       "examples": [{"on": true, "provider": "fake-live", "fps": 1, "audio_rate": 24000}]
     },

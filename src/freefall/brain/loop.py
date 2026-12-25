@@ -69,6 +69,9 @@ class BrainConfig:
     # unchanged (or hammer the exact same pixel) instead of burning API credits.
     loop_guard_limit: int = 3
     loop_guard_radius_px: int = 24
+    # Long-task checkpointing & automatic context compaction (Skydive TaskCheckpoint parity).
+    checkpoint_every_turns: int = 8
+    compact_confirmed_after: int = 16
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -201,6 +204,8 @@ class Brain:
         on_progress: Callable[[dict], object] | None = None,
         region_grabber: Callable[[Frame, tuple[int, int, int, int]], object] | None = None,
         before_turn: Callable[[Frame], object] | None = None,
+        checkpoint_store=None,
+        checkpoint_key: str | None = None,
     ):
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -226,6 +231,9 @@ class Brain:
         self.on_progress = on_progress
         self.region_grabber = region_grabber
         self.before_turn = before_turn
+        self.checkpoint_store = checkpoint_store
+        self.checkpoint_key = checkpoint_key
+        self._compacted_steps_count = 0
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
@@ -256,6 +264,55 @@ class Brain:
         # NOCA Controls #3 & #5: in-flight reconciliation ledger for irreversible actions.
         self._inflight_ledger: list[dict] = []
         self._reconciled_seq: int = 0
+
+    def _maybe_checkpoint(self, turn: int, *, status: str = "active", force: bool = False) -> None:
+        """Save structured long-task progress and compact older confirmed steps before context bloats."""
+        periodic = (
+            turn > 0
+            and self.cfg.checkpoint_every_turns > 0
+            and turn % self.cfg.checkpoint_every_turns == 0
+        )
+        over_limit = (
+            self.cfg.compact_confirmed_after > 0
+            and len(self.confirmed) > self.cfg.compact_confirmed_after
+        )
+        if not (force or periodic or over_limit):
+            return
+        if self.checkpoint_store is not None and self.checkpoint_key:
+            try:
+                active = self.tasks.active()
+                task_notes = list(self.tasks.notes(active.id)) if active is not None else []
+                findings = task_notes + list(self.said[-3:])
+                self.checkpoint_store.save_checkpoint(
+                    self.checkpoint_key,
+                    goal=getattr(self, "task", "") or (active.title if active else ""),
+                    turn=turn,
+                    completed_steps=list(self.confirmed),
+                    findings=findings,
+                    status=status,
+                )
+            except Exception:
+                pass
+        if not force and over_limit:
+            keep = 6
+            dropped = [c for c in self.confirmed[:-keep] if not c.startswith("[checkpoint turn ")]
+            self._compacted_steps_count += len(dropped)
+            header = (
+                f"[checkpoint turn {turn}: {self._compacted_steps_count} earlier steps completed "
+                f"and saved; continue without repeating them]"
+            )
+            self.confirmed = [header, *self.confirmed[-keep:]]
+            self._log(
+                "checkpoint_compacted",
+                turn=turn,
+                compacted=self._compacted_steps_count,
+                kept=keep,
+            )
+        if not force and periodic:
+            self.feedback.append(
+                'Checkpoint reminder: several turns have elapsed on this task. Use note "..." to record key '
+                "findings if more steps remain, and continue without repeating completed work."
+            )
 
     def _emit_progress(
         self,
@@ -1350,9 +1407,17 @@ class Brain:
                 result.status = "stopped"
                 result.summary = self._loop_guard_reason
                 break
+            self._maybe_checkpoint(turn)
         result.turns = turn
         if result.status == "done":
             result.evidence_receipt = self._build_evidence_receipt(result, turn)
+            if self.checkpoint_store is not None and self.checkpoint_key:
+                try:
+                    self.checkpoint_store.clear_checkpoint(self.checkpoint_key)
+                except Exception:
+                    pass
+        elif self.confirmed and self.checkpoint_store is not None and self.checkpoint_key:
+            self._maybe_checkpoint(turn, status="paused", force=True)
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
             w.cancel()

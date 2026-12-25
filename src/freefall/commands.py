@@ -308,6 +308,25 @@ def _ink_line(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bou
     return Command("highlight", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
 
+_SIGNED_NUM = r"[+-]\d+(?:\.\d+)?"
+_MAX_DRAG_WAYPOINTS = 8
+
+
+def _parse_relative_xy(tokens: list[str], width: int | None, height: int | None) -> tuple[int, int] | None:
+    """Parse explicit signed relative offsets like `+15 -8` or `-10 +0` (both tokens must carry +/-)."""
+    if len(tokens) < 2:
+        return None
+    if not (re.fullmatch(_SIGNED_NUM, tokens[0]) and re.fullmatch(_SIGNED_NUM, tokens[1])):
+        return None
+    dx = round(float(tokens[0]))
+    dy = round(float(tokens[1]))
+    lim_x = max(width or 4096, 4096)
+    lim_y = max(height or 4096, 4096)
+    if abs(dx) > lim_x or abs(dy) > lim_y:
+        return None
+    return dx, dy
+
+
 def parse_line(line: str, *, width: int | None = None, height: int | None = None, index: int = 0,
                elements=None) -> Parsed | None:
     """Parse one line. Returns None for blank lines and prose.
@@ -400,6 +419,9 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
 
     if verb in {"move", "double"}:
+        rel_xy = _parse_relative_xy(tokens, width, height)
+        if rel_xy is not None:
+            return Command(verb, {"x": rel_xy[0], "y": rel_xy[1], "rel": True}, raw, index)
         xy = _nums(tokens, 2)
         if xy is None:
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
@@ -408,11 +430,17 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
 
     if verb == "click":
-        xy = _nums(tokens, 2)
-        if xy is None:
-            return bad("click needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
-        if not in_bounds(*xy):
-            return bad(f"point {xy[0]},{xy[1]} outside screenshot")
+        rel_xy = _parse_relative_xy(tokens, width, height)
+        if rel_xy is not None:
+            xy = list(rel_xy)
+            is_rel = True
+        else:
+            is_rel = False
+            xy = _nums(tokens, 2)
+            if xy is None:
+                return bad("click needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
+            if not in_bounds(*xy):
+                return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         button = "right" if verb_raw in {"rightclick", "right_click"} else "left"
         count = 1
         for t in tokens[2:]:
@@ -425,9 +453,24 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
                 return bad(f"unknown click option {t!r}")
         if not 1 <= count <= 3:
             return bad("click count must be 1-3")
-        return Command("click", {"x": xy[0], "y": xy[1], "button": button, "count": count}, raw, index)
+        args: dict[str, Any] = {"x": xy[0], "y": xy[1], "button": button, "count": count}
+        if is_rel:
+            args["rel"] = True
+        return Command("click", args, raw, index)
 
     if verb == "drag":
+        if len(tokens) >= 6 and len(tokens) % 2 == 0 and len(tokens) <= _MAX_DRAG_WAYPOINTS * 2:
+            v = _nums(tokens, len(tokens))
+            if v is not None:
+                pts = [(v[i], v[i + 1]) for i in range(0, len(v), 2)]
+                if not all(in_bounds(px, py) for px, py in pts):
+                    return bad("drag point outside screenshot")
+                return Command(
+                    "drag",
+                    {"x1": pts[0][0], "y1": pts[0][1], "x2": pts[-1][0], "y2": pts[-1][1], "waypoints": pts},
+                    raw,
+                    index,
+                )
         v = _nums(tokens, 4)
         if v is None:
             return bad("drag needs X1 Y1 X2 Y2")
@@ -548,11 +591,18 @@ def format_command(cmd: Command) -> str:
     """Canonical line for a pointer command (used after a coordinate change)."""
     a = cmd.args
     if cmd.verb in {"move", "double"}:
+        if a.get("rel"):
+            return f"{cmd.verb} {a['x']:+d} {a['y']:+d}"
         return f"{cmd.verb} {a['x']} {a['y']}"
     if cmd.verb == "click":
         tail = f" {a['button']}" + (f" x{a['count']}" if a["count"] > 1 else "")
+        if a.get("rel"):
+            return f"click {a['x']:+d} {a['y']:+d}{tail}"
         return f"click {a['x']} {a['y']}{tail}"
     if cmd.verb == "drag":
+        if a.get("waypoints"):
+            coords = " ".join(f"{px} {py}" for px, py in a["waypoints"])
+            return f"drag {coords}"
         return f"drag {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
     if cmd.verb == "scroll":
         return f"scroll {a['x']} {a['y']} {a['dx']} {a['dy']}"
@@ -578,9 +628,15 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Command:
     if cmd.verb not in COORD_VERBS:
         return cmd
     a = dict(cmd.args)
-    for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
-        if kx in a:
-            a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
+    if a.get("rel") and "x" in a and "y" in a:
+        a["x"] = round(a["x"] / GRID * width)
+        a["y"] = round(a["y"] / GRID * height)
+    else:
+        for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
+            if kx in a:
+                a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
+        if a.get("waypoints"):
+            a["waypoints"] = [(grid_to_px(px, width), grid_to_px(py, height)) for px, py in a["waypoints"]]
     if cmd.verb in {"inspect", "highlight"}:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
     if cmd.verb == "circle":

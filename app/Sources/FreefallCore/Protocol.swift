@@ -175,6 +175,9 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var provider: String?
     public var fps: Double?
     public var error: String?
+    public var reconnecting: Bool?
+    public var retry_in_s: Int?
+    public var attempt: Int?
 }
 
 public struct LiveTranscript: Codable, Equatable, Sendable {

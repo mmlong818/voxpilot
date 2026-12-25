@@ -21,11 +21,11 @@ _TEMPLATE = """You are VoxPilot, an agent that operates a {os_name} computer for
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
 
-Commands (coordinates are pixels in the attached screenshot, origin top-left):
-move X Y
-click X Y [left|right|middle] [xN]
+Commands (coordinates are pixels in the attached screenshot, origin top-left; signed +DX -DY nudges relative to last pointer):
+move X Y                  (or move +DX -DY to nudge relative to last pointer)
+click X Y [left|right|middle] [xN]   (or click +DX -DY relative nudge)
 double X Y
-drag X1 Y1 X2 Y2
+drag X1 Y1 X2 Y2 [X3 Y3 ...]         (smooth drag; supports optional intermediate waypoints)
 scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)
 type "text"               (types into the focused field; \\n for newline)
 press KEY[+KEY]           (e.g. press {modifier}+l, press return, press {modifier}+shift+t)

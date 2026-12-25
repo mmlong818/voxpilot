@@ -278,6 +278,10 @@ class LiveAgent:
                 active_app = self.s._current_app_name() if hasattr(self.s, "_current_app_name") else ""
                 for mh in get_memory_hub(self.s.cfg.data_dir).prompt_hints([active_app] if active_app else []):
                     prompt = prompt + "\n\n" + mh
+                if hasattr(self.s, "_self_window_exclusion_hint"):
+                    self_hint = self.s._self_window_exclusion_hint()
+                    if self_hint:
+                        prompt = prompt + "\n\n" + self_hint
                 from ..browser_cdp import read_clean_browser_snapshot
 
                 dom_snap = await read_clean_browser_snapshot(timeout_s=0.35)

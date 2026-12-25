@@ -41,6 +41,7 @@ export interface SessionState {
   label: string;
   mode: SessionMode;
   liveOn: boolean;
+  liveReconnecting: string | null;
   lastReply: string | null;
   preferences: SessionPreferences;
   timeline: TimelineEntry[];
@@ -88,6 +89,7 @@ export function createInitialState(
     label: "Idle",
     mode,
     liveOn: false,
+    liveReconnecting: null,
     lastReply: null,
     preferences: {
       mode,
@@ -131,6 +133,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         connectionDetail: action.detail ?? "",
         label: action.status === "disconnected" ? "Idle" : state.label,
         liveOn: action.status === "disconnected" ? false : state.liveOn,
+        liveReconnecting: action.status === "disconnected" ? null : state.liveReconnecting,
         demoState: action.status === "disconnected" ? null : state.demoState,
         taskProgress: action.status === "disconnected" ? null : state.taskProgress,
         pendingConfirm: action.status === "disconnected" ? null : state.pendingConfirm,
@@ -385,10 +388,18 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
           return { ...state, inkShapes: [...state.inkShapes.slice(-15), timed] };
         }
 
-        case "live.state":
+        case "live.state": {
+          const isReconnecting = ev.data.reconnecting === true;
+          const retryS = typeof ev.data.retry_in_s === "number" ? ev.data.retry_in_s : 2;
+          const attemptPart =
+            typeof ev.data.attempt === "number" ? `（第 ${ev.data.attempt} 次）` : "";
+          const reconnectLabel = isReconnecting
+            ? `断线自动重连中，${retryS}s 后重试${attemptPart}`
+            : null;
           return {
             ...state,
             liveOn: ev.data.on,
+            liveReconnecting: reconnectLabel,
             inkShapes: ev.data.on ? state.inkShapes : [],
             lastTarget: ev.data.on ? state.lastTarget : null,
             lastReply: ev.data.error
@@ -396,17 +407,20 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
               : ev.data.on
                 ? `已开启实时音视频看屏（${ev.data.provider || "GPT Realtime"}），直接说话即可控制电脑。`
                 : state.lastReply,
-            timeline: appendTimeline(state.timeline, {
-              id: ev.id,
-              ts: ev.ts,
-              kind: ev.data.error ? "error" : "system",
-              title: ev.data.error
-                ? ev.data.error
-                : ev.data.on
-                  ? `已开启实时音视频模式 (${ev.data.provider || "Live"})`
-                  : "已关闭实时音视频模式",
-            }),
+            timeline: isReconnecting
+              ? state.timeline
+              : appendTimeline(state.timeline, {
+                  id: ev.id,
+                  ts: ev.ts,
+                  kind: ev.data.error ? "error" : "system",
+                  title: ev.data.error
+                    ? ev.data.error
+                    : ev.data.on
+                      ? `已开启实时音视频模式 (${ev.data.provider || "Live"})`
+                      : "已关闭实时音视频模式",
+                }),
           };
+        }
 
         case "live.transcript":
           return {

@@ -208,6 +208,9 @@ export interface LiveStateData {
   fps?: number | null;
   audio_rate?: number;
   error?: string;
+  reconnecting?: boolean;
+  retry_in_s?: number;
+  attempt?: number;
 }
 
 export interface LiveTranscriptData {

@@ -135,11 +135,19 @@ class Win32Backend:
 
     name = "sendinput"
 
-    def __init__(self, *, user32=None, should_stop=None, char_delay_s: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        user32=None,
+        should_stop=None,
+        char_delay_s: float | None = None,
+        verify_delivery: bool | None = None,
+    ) -> None:
         ensure_dpi_aware()
         self._user32 = user32 if user32 is not None else ctypes.WinDLL("user32", use_last_error=True)
         self._should_stop = should_stop
         self._char_delay_s = char_delay_s if char_delay_s is not None else (0.012 if user32 is None else 0.0)
+        self._verify_delivery = bool(user32 is None) if verify_delivery is None else bool(verify_delivery)
         send_input = getattr(self._user32, "SendInput", None)
         if send_input is not None and hasattr(send_input, "argtypes"):
             send_input.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -274,6 +282,13 @@ class Win32Backend:
                     raise ValueError(f"unknown mouse button {e.button!r}")
                 inputs.append(_mouse_input(BUTTON_UP[e.button]))
             self._dispatch(inputs)
+            if (
+                e.kind == "mouse_move"
+                and e.x is not None
+                and e.y is not None
+                and getattr(self, "_verify_delivery", False)
+            ):
+                self._verify_cursor_arrived(float(e.x), float(e.y))
             return
         if e.kind in {"key_down", "key_up"}:
             if e.kind == "key_down":
@@ -285,12 +300,30 @@ class Win32Backend:
             return
         if e.kind == "unicode":
             self._ensure_target_window_focused()
+            get_fg = getattr(self._user32, "GetForegroundWindow", None)
+            start_hwnd = 0
+            if get_fg is not None:
+                try:
+                    start_hwnd = int(get_fg() or 0)
+                except Exception:
+                    start_hwnd = 0
             text = e.text or ""
             should_stop = getattr(self, "_should_stop", None)
             char_delay = float(getattr(self, "_char_delay_s", 0.0) or 0.0)
             for idx, ch in enumerate(text):
                 if should_stop is not None and should_stop():
                     return
+                # Mid-typing focus-change circuit breaker (Skydive DesktopEventSessionWindows):
+                # if a popup or another window steals focus mid-string, abort immediately!
+                if idx > 0 and start_hwnd and get_fg is not None:
+                    try:
+                        cur_hwnd = int(get_fg() or 0)
+                        if cur_hwnd and cur_hwnd != start_hwnd:
+                            raise OSError("Keyboard focus changed during input")
+                    except OSError:
+                        raise
+                    except Exception:
+                        pass
                 units = ch.encode("utf-16-le")
                 inputs = []
                 for i in range(0, len(units), 2):
@@ -302,6 +335,96 @@ class Win32Backend:
                     time.sleep(char_delay)
             return
         raise ValueError(f"unknown event kind {e.kind}")
+
+    def _verify_cursor_arrived(self, target_x: float, target_y: float, *, tolerance_px: float = 36.0) -> None:
+        """Verify Windows actually moved the cursor after SendInput (catches UIPI / clip rejection)."""
+        get_pos = getattr(self._user32, "GetCursorPos", None)
+        if get_pos is None:
+            return
+        pt = wintypes.POINT()
+        try:
+            ok = bool(get_pos(ctypes.byref(pt)))
+        except Exception:
+            return
+        if not ok:
+            return
+        if abs(pt.x - target_x) > tolerance_px or abs(pt.y - target_y) > tolerance_px:
+            # Brief 12ms settle retry before reporting unacknowledged movement.
+            time.sleep(0.012)
+            try:
+                if bool(get_pos(ctypes.byref(pt))):
+                    if abs(pt.x - target_x) > tolerance_px or abs(pt.y - target_y) > tolerance_px:
+                        raise OSError(
+                            f"Windows did not acknowledge pointer movement "
+                            f"(expected ({int(target_x)},{int(target_y)}), got ({pt.x},{pt.y}))"
+                        )
+            except OSError:
+                raise
+            except Exception:
+                return
+
+
+def own_window_rects_win32() -> list[tuple[int, int, int, int]]:
+    """Return global desktop pixel rects (left, top, right, bottom) of visible VoxPilot windows."""
+    if sys.platform != "win32":
+        return []
+    rects: list[tuple[int, int, int, int]] = []
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+
+        def _cb(hwnd, _lp) -> bool:
+            try:
+                if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                    return True
+                n = int(user32.GetWindowTextLengthW(hwnd))
+                if n <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                title = buf.value.strip().lower()
+                if title.startswith("voxpilot") and "overlay" not in title:
+                    rc = wintypes.RECT()
+                    if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                        w = int(rc.right) - int(rc.left)
+                        h = int(rc.bottom) - int(rc.top)
+                        if w > 10 and h > 10:
+                            rects.append((int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)))
+            except Exception:
+                pass
+            return True
+
+        cb_ref = WNDENUMPROC(_cb)
+        user32.EnumWindows(cb_ref, 0)
+    except Exception:
+        return []
+    return rects
+
+
+def is_point_in_self_window(
+    gx: float,
+    gy: float,
+    *,
+    rects: list[tuple[int, int, int, int]] | None = None,
+) -> bool:
+    """Return True if global desktop point (gx, gy) lands inside VoxPilot's own floating UI."""
+    boxes = rects if rects is not None else own_window_rects_win32()
+    for left, top, right, bottom in boxes:
+        if left <= gx <= right and top <= gy <= bottom:
+            return True
+    return False
 
 
 def foreground_app_name() -> str | None:

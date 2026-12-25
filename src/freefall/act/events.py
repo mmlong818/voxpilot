@@ -48,6 +48,7 @@ class OSEvent:
 class HeldState:
     keys: list[str] = field(default_factory=list)  # in press order
     button: str | None = None
+    last_pointer: tuple[float, float] | None = None
 
     @property
     def modifiers(self) -> list[str]:
@@ -69,8 +70,28 @@ SCROLL_PX_PER_LINE = 40
 TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
+def _resolve_xy(a: dict, mapping: Mapping, held: HeldState) -> tuple[float, float]:
+    """Resolve absolute screenshot coords or signed relative offsets (+X,-Y) to clamped global points."""
+    if a.get("rel"):
+        if held.last_pointer is not None:
+            bx, by = held.last_pointer
+        else:
+            bx, by = mapping.to_global(mapping.shot_w / 2, mapping.shot_h / 2)
+        gdx, gdy = mapping.scale_delta(float(a["x"]), float(a["y"]))
+        min_x = mapping.origin_x
+        min_y = mapping.origin_y
+        max_x = mapping.origin_x + max(0.0, mapping.width_pt - 1.0)
+        max_y = mapping.origin_y + max(0.0, mapping.height_pt - 1.0)
+        x = round(min(max(bx + gdx, min_x), max_x), 1)
+        y = round(min(max(by + gdy, min_y), max_y), 1)
+    else:
+        x, y = mapping.to_global(a["x"], a["y"])
+    held.last_pointer = (x, y)
+    return x, y
+
+
 def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[OSEvent]:
-    """Translate one command. Mutates `held` for hold/release."""
+    """Translate one command. Mutates `held` for hold/release and last_pointer."""
     a = cmd.args
     f = held.flags
     v = cmd.verb
@@ -78,13 +99,13 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         raise ValueError("pointer command without a frame mapping")
 
     if v == "move":
-        x, y = mapping.to_global(a["x"], a["y"])
+        x, y = _resolve_xy(a, mapping, held)
         if held.button:  # moving with a held button is a drag
             return [OSEvent("mouse_drag", x, y, button=held.button, flags=f)]
         return [OSEvent("mouse_move", x, y, flags=f)]
 
     if v in {"click", "double"}:
-        x, y = mapping.to_global(a["x"], a["y"])
+        x, y = _resolve_xy(a, mapping, held)
         button = a.get("button", "left")
         count = 2 if v == "double" else a.get("count", 1)
         evs = [OSEvent("mouse_move", x, y, flags=f)]
@@ -94,18 +115,34 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         return evs
 
     if v == "drag":
-        x1, y1 = mapping.to_global(a["x1"], a["y1"])
-        x2, y2 = mapping.to_global(a["x2"], a["y2"])
+        raw_waypoints = a.get("waypoints")
+        if isinstance(raw_waypoints, (list, tuple)) and len(raw_waypoints) >= 2:
+            pts = [mapping.to_global(pt[0], pt[1]) for pt in raw_waypoints]
+        else:
+            pts = [mapping.to_global(a["x1"], a["y1"]), mapping.to_global(a["x2"], a["y2"])]
+        x1, y1 = pts[0]
         evs = [OSEvent("mouse_move", x1, y1, flags=f), OSEvent("mouse_down", x1, y1, flags=f), OSEvent("sleep", ms=50)]
-        steps = 8
-        for i in range(1, steps + 1):
-            evs.append(OSEvent("mouse_drag", x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, flags=f))
-            evs.append(OSEvent("sleep", ms=12))
-        evs.append(OSEvent("mouse_up", x2, y2, flags=f))
+        steps_per_seg = 8 if len(pts) == 2 else 6
+        for seg_idx in range(len(pts) - 1):
+            sx, sy = pts[seg_idx]
+            ex, ey = pts[seg_idx + 1]
+            for i in range(1, steps_per_seg + 1):
+                evs.append(
+                    OSEvent(
+                        "mouse_drag",
+                        sx + (ex - sx) * i / steps_per_seg,
+                        sy + (ey - sy) * i / steps_per_seg,
+                        flags=f,
+                    )
+                )
+                evs.append(OSEvent("sleep", ms=12))
+        x_end, y_end = pts[-1]
+        evs.append(OSEvent("mouse_up", x_end, y_end, flags=f))
+        held.last_pointer = (x_end, y_end)
         return evs
 
     if v == "scroll":
-        x, y = mapping.to_global(a["x"], a["y"])
+        x, y = _resolve_xy(a, mapping, held)
         # Model gives pixel deltas in screenshot space (positive dy = content moves
         # down the page, i.e. scroll down). CGEvent line units: negative = down.
         lines_y = -round(a["dy"] / SCROLL_PX_PER_LINE) if a["dy"] else 0

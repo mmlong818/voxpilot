@@ -16,6 +16,7 @@ interface SkydiveDockProps {
   inputText: string;
   recording: boolean;
   liveOn?: boolean;
+  liveReconnecting?: string | null;
   dockPosition: DockPosition;
   replyStyle?: ReplyBubbleStyle;
   replySize?: ReplyBubbleSize;
@@ -29,7 +30,7 @@ interface SkydiveDockProps {
   pendingConfirm: ConfirmRequestData | null;
   inputRef?: React.RefObject<HTMLInputElement | null>;
   onInputChange: (value: string) => void;
-  onSubmitText: () => void;
+  onSubmitText: (reopenOnComplete?: boolean) => void;
   onToggleVoice: () => void;
   onCycleMode: () => void;
   onStop: () => void;
@@ -83,6 +84,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   inputText,
   recording,
   liveOn = false,
+  liveReconnecting = null,
   dockPosition,
   replyStyle = "glass",
   replySize = "normal",
@@ -138,9 +140,25 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
     };
   }, [pendingConfirm, onConfirmDecision]);
 
+  // Skydive ClickPacing: press Tab to approve a pending safety review immediately, Esc to cancel.
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const onConfirmKey = (e: KeyboardEvent) => {
+      if (e.key === "Tab" && confirmReady) {
+        e.preventDefault();
+        onConfirmDecision(pendingConfirm.confirm_id, true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        onConfirmDecision(pendingConfirm.confirm_id, false);
+      }
+    };
+    window.addEventListener("keydown", onConfirmKey, true);
+    return () => window.removeEventListener("keydown", onConfirmKey, true);
+  }, [pendingConfirm, confirmReady, onConfirmDecision]);
+
   const lower = label.toLowerCase();
   const isWorking = lower.includes("work") || lower.includes("think") || lower.includes("wait");
-  const showStop = recording || liveOn || isWorking || Boolean(pendingConfirm);
+  const showStop = recording || liveOn || Boolean(liveReconnecting) || isWorking || Boolean(pendingConfirm);
   const specialModeBadge = SPECIAL_MODE_BADGE[mode];
   const isOffline = connection !== "connected";
 
@@ -149,7 +167,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputText.trim()) return;
-    onSubmitText();
+    onSubmitText(false);
   };
 
   return (
@@ -195,11 +213,26 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
             type="text"
             value={inputText}
             onChange={(e) => onInputChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                if (inputText.trim()) onSubmitText(true);
+              } else if (e.key === "Escape" && !pendingConfirm) {
+                if (inputText) {
+                  e.preventDefault();
+                  onInputChange("");
+                } else {
+                  e.currentTarget.blur();
+                }
+              }
+            }}
             placeholder={
               connection === "connected"
-                ? liveOn
-                  ? "正在听你说话… 也可直接打字补充"
-                  : "说话或输入指令，回车执行…"
+                ? liveReconnecting
+                  ? `${liveReconnecting}（也可直接输入指令排队）`
+                  : liveOn
+                    ? "正在听你说话… 也可直接打字补充"
+                    : "说话或输入指令，回车执行（Ctrl+回车完成后自动聚焦）…"
                 : "正在连接内置大脑，也可点右侧 ⚙ 查看…"
             }
             aria-label="向 VoxPilot 输入指令"
@@ -355,7 +388,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
             <span className="sd-review-timer">{countdown}s 后自动取消</span>
           </div>
           <p className="sd-review-desc">
-            涉及对外发送、付款或不可恢复操作。请确认无误后点击“确认并继续”，或直接取消。
+            涉及对外发送、付款或不可恢复操作。核对无误后可按 Tab 一键继续，或按 Esc 取消。
           </p>
           <div className="sd-review-actions">
             <button
@@ -363,7 +396,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
               className="sd-btn-ghost"
               onClick={() => onConfirmDecision(pendingConfirm.confirm_id, false)}
             >
-              取消操作
+              取消操作 (Esc)
             </button>
             <button
               type="button"
@@ -374,9 +407,29 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
                 onConfirmDecision(pendingConfirm.confirm_id, true);
               }}
             >
-              {confirmReady ? "确认并继续" : "请先核对…"}
+              {confirmReady ? "确认并继续 (Tab)" : "请先核对…"}
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Live Voice Auto-Reconnect Status Banner (Skydive-style SessionRecovery) */}
+      {liveReconnecting && !pendingConfirm && !demoState?.recording && (
+        <div
+          className="sd-progress-pill is-recovering"
+          role="status"
+          aria-live="polite"
+          style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}
+        >
+          <span className="sd-progress-text">🔄 {liveReconnecting}</span>
+          <button
+            type="button"
+            className="sd-btn-ghost"
+            style={{ fontSize: 11, padding: "2px 8px", flexShrink: 0 }}
+            onClick={onStop}
+          >
+            取消重连 (Esc)
+          </button>
         </div>
       )}
 

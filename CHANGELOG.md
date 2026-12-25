@@ -2,6 +2,23 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.30] — 2026-12-25 (Skydive 5-Pillar Engineering Parity: Input ACK, Live Auto-Reconnect, Tab/Ctrl+Enter UX, Long-Task Checkpoints & Precision Pointer)
+- **Pillar 1 — Windows Input Delivery ACK + Mid-Typing Focus Circuit Breaker + Self-Window Exclusion (`act/win32.py`, `server/dispatch.py`, `server/session.py`, `live/agent.py`)**:
+  - `Win32Backend` now verifies pointer arrival via `GetCursorPos` after `SendInput` (with brief settle retry) and immediately aborts Unicode typing if the foreground window HWND changes mid-string (`Keyboard focus changed during input`), preventing text from leaking into unexpected popups or UAC prompts.
+  - Added `own_window_rects_win32()` and `is_point_in_self_window()` to block accidental clicks/drags targeting VoxPilot's own floating dock (`self_window_blocked`) and inform both Planner & Live models of VoxPilot's window bounds.
+  - Upgraded elevated-window UIPI error feedback with clear, actionable Chinese guidance.
+- **Pillar 2 — Live Voice Auto-Reconnect with Backoff + Esc Cancel + Pending Text Queue (`server/session.py`, `protocol/freefall-protocol.v1.json`, `ui/src/state/sessionReducer.ts`, `ui/src/App.tsx`, `ui/src/components/SkydiveDock.tsx`)**:
+  - Unexpected Live Voice disconnects now automatically retry with exponential backoff (`2s → 4s → 8s`), keeping the microphone stream open, displaying a live amber recovery banner (`断线自动重连中…`), allowing single `Esc` to cancel, and queueing any typed instructions to auto-send immediately once reconnected.
+- **Pillar 3 — `Tab` One-Key Confirm + Reserved Launcher Hotkey Guard + `Ctrl+Enter` Auto-Reopen + Composer Draft Persistence (`safety/gate.py`, `ui/src/components/SkydiveDock.tsx`, `ui/src/App.tsx`)**:
+  - High-risk confirmation cards now support **`Tab`** one-key confirm (after the anti-typeahead guard) and **`Esc`** cancel.
+  - `SafetyGate` now blocks Windows model chords (`Ctrl+D`, `Ctrl+Shift+Space`) reserved for VoxPilot's user launcher.
+  - Added **`Ctrl+Enter`** send-and-auto-reopen (automatically re-focuses the composer input once the task finishes) and automatic **`localStorage` draft persistence** so unfinished input is never lost.
+- **Pillar 4 — Long-Task Checkpoints + Scratchpad Notes + Automatic Context-Limit Handoff (`checkpoint.py`, `brain/loop.py`, `server/session.py`)**:
+  - Added privacy-redacted `TaskCheckpointStore` (`task-checkpoints.json`) that strips typed text literals, API keys, and passwords before saving.
+  - `Brain.run()` automatically checkpoints every 8 turns and compacts long `confirmed` histories (> 16 steps) into a concise checkpoint summary header so multi-step jobs stay fast without overflowing context, and resumed tasks (`task.activate`) receive a structured `Task Checkpoint Handoff` block so already-completed steps are never repeated.
+- **Pillar 5 — Relative Pointer Offsets (`+X,-Y`) + Multi-Waypoint Smooth Drag Interpolation (`commands.py`, `act/events.py`, `brain/prompt.py`)**:
+  - Added signed relative pointer nudges (`move +15 -8`, `click -10 +20`) resolved against `HeldState.last_pointer` and clamped to display bounds, plus multi-waypoint smooth drag (`drag X1 Y1 X2 Y2 [X3 Y3 ...]`, up to 8 waypoints) with per-segment interpolation.
+
 ## [v0.3.29] — 2026-12-21 (Clear Scroll vs Page-Turn Rule + Fix 3× Windows Mouse Wheel Overshoot on PDFs & Docs)
 - **Fixed 3× Windows Mouse Wheel Overshoot (`act/win32.py`)**: On Windows, `WHEEL_DELTA = 120` is already 1 full physical mouse-wheel notch (= 3 lines of scroll), whereas `events.py` passes line units (`3 lines = 120px = 1 notch`). Previously `win32.py` multiplied lines by `120`, causing a single `"向下滚动"` / `"向下翻"` (`9 lines = 3 notches`) to send **9 full wheel clicks (`-1080`)** — jumping straight past the second half of PDF page 1! Fixed `WIN_WHEEL_DELTA_PER_LINE = 40` (`WHEEL_DELTA // 3`) so `1 notch (120px)` emits **exactly `-120`** (1 real mouse-wheel notch) and `3 notches (360px)` emits **exactly `-360`** (~1/3–1/2 page, never skipping content).
 - **Clear Universal Rule: 「翻页」vs「滚动」 (`instant.py`, `live/agent.py`, `brain/prompt.py`, `ui/src/components/SkydiveSettings.tsx`)**:

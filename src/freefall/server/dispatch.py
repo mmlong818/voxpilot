@@ -17,7 +17,7 @@ def target(cmd, frame):
     if cmd.verb in ELEMENT_REF_VERBS:
         el = cmd.args["element"]
         return dict(x=el["x"] + el["w"] // 2, y=el["y"] + el["h"] // 2, display=frame.meta.get("display", 0))
-    if cmd.verb not in COORD_VERBS:
+    if cmd.verb not in COORD_VERBS or cmd.args.get("rel"):
         return None
     a = cmd.args
     return dict(
@@ -338,11 +338,36 @@ class WireSink(Executor):
                 elevated, elev_title = is_foreground_elevated()
                 if elevated:
                     notice = (
-                        f"当前窗口「{elev_title}」以管理员权限运行，普通权限的 VoxPilot 无法直接操作，"
-                        "请切回普通窗口或右键以管理员身份运行 VoxPilot。"
+                        f"当前窗口「{elev_title}」以管理员权限运行，Windows 安全机制会拦截普通程序的键鼠输入；"
+                        "请先切回普通窗口，或右键以「管理员身份运行」VoxPilot 后再操作。"
                     )
                     await s.emit("say", text=notice)
                     return ExecResult(cmd, error=f"elevated_window: {elev_title}")
+
+            # Self-window exclusion guard (Skydive: "cannot control its own window"):
+            # prevent misclicks/drags landing inside VoxPilot's own floating composer pill.
+            if self.live and sys.platform == "win32" and cmd.verb in ("click", "double", "drag", "move") and frame is not None:
+                from ..act.mapping import Mapping
+                from ..act.win32 import is_point_in_self_window
+
+                mapping = Mapping.for_frame(frame)
+                pts: list[tuple[float, float]] = []
+                if "x" in cmd.args and "y" in cmd.args and not cmd.args.get("rel"):
+                    pts.append((float(cmd.args["x"]), float(cmd.args["y"])))
+                if cmd.args.get("waypoints"):
+                    pts.extend((float(wx), float(wy)) for wx, wy in cmd.args["waypoints"])
+                else:
+                    if "x1" in cmd.args and "y1" in cmd.args:
+                        pts.append((float(cmd.args["x1"]), float(cmd.args["y1"])))
+                    if "x2" in cmd.args and "y2" in cmd.args:
+                        pts.append((float(cmd.args["x2"]), float(cmd.args["y2"])))
+                for px, py in pts:
+                    gx, gy = mapping.to_global(px, py)
+                    if is_point_in_self_window(gx, gy):
+                        return ExecResult(
+                            cmd,
+                            error="self_window_blocked: VoxPilot 不能操作自身悬浮条区域，已自动拦截防止误点",
+                        )
 
             # Soft-sandbox App Cage: strictly confine OS input & app launches to the user-selected app.
             caged = (getattr(s, "allowed_app", "") or "").strip()

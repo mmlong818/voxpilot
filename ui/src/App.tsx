@@ -178,14 +178,22 @@ export const App: React.FC = () => {
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => !hasCompletedOnboarding());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
-  const [inputText, setInputText] = useState("");
+  const [inputText, setInputText] = useState<string>(() => {
+    try {
+      return typeof window !== "undefined"
+        ? window.localStorage.getItem("voxpilot.composerDraft.v1") || ""
+        : "";
+    } catch {
+      return "";
+    }
+  });
   const [recording, setRecording] = useState(false);
   const [shareStream, setShareStream] = useState<MediaStream | null>(null);
   const [frameCount, setFrameCount] = useState(0);
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.29",
+    appVersion: "0.3.30",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -207,6 +215,8 @@ export const App: React.FC = () => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastEscRef = useRef<number>(0);
+  const reopenOnCompleteRef = useRef<boolean>(false);
+  const prevLabelRef = useRef<string>(state.label);
   const shareTimerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -217,6 +227,35 @@ export const App: React.FC = () => {
   const brainBootAttemptedRef = useRef<boolean>(false);
   const prefsRef = useRef<SessionPreferences>(state.preferences);
   prefsRef.current = state.preferences;
+
+  useEffect(() => {
+    try {
+      if (typeof window !== "undefined") {
+        if (inputText) {
+          window.localStorage.setItem("voxpilot.composerDraft.v1", inputText);
+        } else {
+          window.localStorage.removeItem("voxpilot.composerDraft.v1");
+        }
+      }
+    } catch {
+      // Ignore storage quota / private mode failures.
+    }
+  }, [inputText]);
+
+  useEffect(() => {
+    const prev = prevLabelRef.current;
+    prevLabelRef.current = state.label;
+    if (
+      reopenOnCompleteRef.current &&
+      prev !== "Listening" &&
+      state.label === "Listening" &&
+      !onboardingOpen &&
+      !settingsOpen
+    ) {
+      reopenOnCompleteRef.current = false;
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+    }
+  }, [state.label, onboardingOpen, settingsOpen]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -318,6 +357,7 @@ export const App: React.FC = () => {
     settingsOpen,
     state.lastReply,
     state.taskProgress,
+    state.liveReconnecting,
     state.demoState?.recording,
     state.pendingConfirm,
     replySize,
@@ -574,10 +614,14 @@ export const App: React.FC = () => {
     });
   }, [recording, state.liveOn, stopRecording]);
 
-  // Global double-Esc emergency stop + Ctrl+D / Cmd+D voice-text switch (matching Skydive).
+  // Global double-Esc emergency stop (or single Esc to cancel reconnect) + Ctrl+D voice-text switch.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (state.liveReconnecting) {
+          handleEmergencyStop();
+          return;
+        }
         const now = Date.now();
         if (now - lastEscRef.current <= 1000) {
           lastEscRef.current = 0;
@@ -590,7 +634,7 @@ export const App: React.FC = () => {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
-        if (recording || state.liveOn) {
+        if (recording || state.liveOn || state.liveReconnecting) {
           stopRecording();
           inputRef.current?.focus();
         } else {
@@ -600,11 +644,16 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleEmergencyStop, recording, state.liveOn, startRecording, stopRecording]);
+  }, [handleEmergencyStop, recording, state.liveOn, state.liveReconnecting, startRecording, stopRecording]);
 
   const handleBrainEvent = useCallback((event: BrainEvent) => {
     dispatch({ type: "brain_event", event });
-    if (event.type === "live.state" && !event.data.on && liveMicModeRef.current) {
+    if (
+      event.type === "live.state" &&
+      !event.data.on &&
+      !event.data.reconnecting &&
+      liveMicModeRef.current
+    ) {
       liveMicModeRef.current = false;
       setRecording(false);
       if (audioCtxRef.current) {
@@ -1071,6 +1120,7 @@ export const App: React.FC = () => {
               inputText={inputText}
               recording={recording}
               liveOn={state.liveOn}
+              liveReconnecting={state.liveReconnecting}
               dockPosition={dockPosition}
               replyStyle={replyStyle}
               replySize={replySize}
@@ -1084,8 +1134,11 @@ export const App: React.FC = () => {
               pendingConfirm={state.pendingConfirm}
               inputRef={inputRef}
               onInputChange={setInputText}
-              onSubmitText={() => {
+              onSubmitText={(reopenAfter) => {
                 const text = inputText;
+                if (reopenAfter) {
+                  reopenOnCompleteRef.current = true;
+                }
                 setInputText("");
                 void sendCommand(text);
               }}

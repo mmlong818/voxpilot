@@ -250,6 +250,12 @@ DENY_SESSION_COMBOS_WINDOWS = [
     {"control", "option", "delete"},
     {"control", "option", "forwarddelete"},
 ]
+# Skydive LauncherShortcutWindows rule: the user's registered launcher hotkey is reserved for the user
+# so the model can never accidentally hide/toggle VoxPilot mid-task.
+WINDOWS_RESERVED_LAUNCHER_COMBOS = [
+    {"control", "d"},
+    {"control", "shift", "space"},
+]
 
 # Move to Trash, Empty Trash, delete immediately: deleting files.
 CONFIRM_COMBOS = [
@@ -359,6 +365,8 @@ class SafetyGate:
                 return Verdict("deny", f"system session shortcut blocked: {'+'.join(cmd.args['keys'])}")
             if sys.platform == "win32" and any(c <= keys for c in DENY_SESSION_COMBOS_WINDOWS):
                 return Verdict("deny", f"system session shortcut blocked: {'+'.join(cmd.args['keys'])}")
+            if sys.platform == "win32" and any(c == keys for c in WINDOWS_RESERVED_LAUNCHER_COMBOS):
+                return Verdict("deny", f"launcher shortcut is reserved for the user: {'+'.join(cmd.args['keys'])}")
             if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
                 return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
             if any(c <= keys for c in CONFIRM_COMBOS):
