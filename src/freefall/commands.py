@@ -33,7 +33,7 @@ from typing import Any, Union
 
 from .act.keys import MODIFIERS, normalize_key, parse_combo
 
-INK_VERBS = {"circle", "arrow", "highlight", "clear"}
+INK_VERBS = {"circle", "arrow", "highlight", "polyline", "label", "backdrop", "clear"}
 VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
     "wait", "inspect", "say", "done", "task", "note", "point", "focus", "open", "close", "ink",
@@ -43,6 +43,7 @@ VERB_ALIASES = {
     "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
     "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
     "finish": "done", "write": "type", "quit": "close",
+    "bg": "backdrop", "stroke": "polyline",
 }
 # Commands that change the outside world (used by safety and timing).
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
@@ -56,7 +57,7 @@ SHOW_VERBS = {"point_at", "el_point"} | INK_VERBS
 # Element-id lines the client resolves in its table (acting or not).
 ELEMENT_REF_VERBS = ELEMENT_VERBS | {"el_point"}
 # Lines with screenshot coordinates (grid conversion, stale checks).
-COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight"}
+COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "polyline", "label"}
 # Everything Guide mode lets through. Anything else (including `open` / `close`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
@@ -272,18 +273,105 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+_INK_COLOR_MAP: dict[str, str] = {
+    "amber": "#d97706",
+    "orange": "#ea580c",
+    "red": "#dc2626",
+    "blue": "#2563eb",
+    "green": "#16a34a",
+    "purple": "#7c3aed",
+    "yellow": "#eab308",
+    "white": "#ffffff",
+    "black": "#0f172a",
+    "dark": "rgba(15, 23, 42, 0.34)",
+    "dim": "rgba(15, 23, 42, 0.30)",
+}
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_MAX_POLYLINE_POINTS = 32
+
+
+def _parse_ink_color(token: str) -> str | None:
+    t = token.strip()
+    if not t:
+        return None
+    if t.lower() in _INK_COLOR_MAP:
+        return _INK_COLOR_MAP[t.lower()]
+    if _HEX_COLOR_RE.fullmatch(t):
+        return t
+    return None
+
+
 def _ink_line(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds) -> Parsed | None:
-    """`circle X Y R`, `arrow X1 Y1 X2 Y2`, `highlight X Y W H`, `clear`.
-    A line that does not start with a number ("Circle the total") is prose."""
+    """`circle X Y R`, `arrow X1 Y1 X2 Y2`, `highlight X Y W H`, `polyline ...`, `label ...`, `bg on/off`, `clear`."""
 
     def bad(reason: str) -> Rejected:
         return Rejected(raw=raw, reason=reason, index=index)
 
     if verb == "clear":
         return Command("clear", {}, raw, index) if not rest else None
+
+    if verb == "backdrop":
+        btoks = [t for t in re.split(r"[\s,]+", rest) if t]
+        if not btoks or btoks[0].lower() not in {"on", "off"}:
+            return None if verb_word[0].isupper() else bad("bg/backdrop needs on [COLOR] or off")
+        is_on = btoks[0].lower() == "on"
+        args: dict[str, Any] = {"on": is_on}
+        if len(btoks) >= 2:
+            col = _parse_ink_color(btoks[1])
+            if col is None:
+                return bad(f"unknown backdrop color {btoks[1]!r}")
+            args["color"] = col
+        return Command("backdrop", args, raw, index)
+
+    if verb == "label":
+        lm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.S)
+        if not lm:
+            return None if verb_word[0].isupper() else bad('label needs X Y [COLOR] "text"')
+        xy = _nums([lm.group(1), lm.group(2)], 2)
+        if xy is None:
+            return bad('label needs X Y [COLOR] "text"')
+        if not in_bounds(*xy):
+            return bad(f"label point {xy[0]},{xy[1]} outside screenshot")
+        tail = lm.group(3).strip()
+        color = None
+        if tail and tail[0] not in "\"':":
+            first, _, after = tail.partition(" ")
+            maybe_col = _parse_ink_color(first)
+            if maybe_col is not None:
+                color = maybe_col
+                tail = after.strip()
+        text = _label(tail)
+        if not text:
+            return bad('label needs quoted text: label X Y [COLOR] "text"')
+        args = {"x": xy[0], "y": xy[1], "text": text}
+        if color:
+            args["color"] = color
+        return Command("label", args, raw, index)
+
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
     if not tokens or not re.match(_NUM, tokens[0]):
         return None
+
+    if verb == "polyline":
+        color = None
+        if tokens and not re.fullmatch(_NUM, tokens[-1]):
+            color = _parse_ink_color(tokens[-1])
+            if color is None:
+                return bad(f"unknown polyline color {tokens[-1]!r}")
+            tokens = tokens[:-1]
+        if len(tokens) < 4 or len(tokens) % 2 != 0 or len(tokens) > _MAX_POLYLINE_POINTS * 2:
+            return bad("polyline needs 2-32 X Y coordinate pairs")
+        v = _nums(tokens, len(tokens))
+        if v is None:
+            return bad("polyline needs numeric X Y coordinate pairs")
+        pts = [(v[i], v[i + 1]) for i in range(0, len(v), 2)]
+        if not all(in_bounds(px, py) for px, py in pts):
+            return bad("polyline point outside screenshot")
+        args = {"points": pts}
+        if color:
+            args["color"] = color
+        return Command("polyline", args, raw, index)
+
     n = {"circle": 3, "arrow": 4, "highlight": 4}[verb]
     v = _nums(tokens, n)
     if v is None or len(tokens) != n:
@@ -312,19 +400,47 @@ _SIGNED_NUM = r"[+-]\d+(?:\.\d+)?"
 _MAX_DRAG_WAYPOINTS = 8
 
 
-def _parse_relative_xy(tokens: list[str], width: int | None, height: int | None) -> tuple[int, int] | None:
-    """Parse explicit signed relative offsets like `+15 -8` or `-10 +0` (both tokens must carry +/-)."""
+def _parse_relative_xy(
+    tokens: list[str],
+    width: int | None,
+    height: int | None,
+) -> tuple[int, int, bool, bool] | None:
+    """Parse explicit signed relative offsets like `+15 -8` or mixed-axis `+0 320` / `500 +20`.
+
+    Safety rule: an unsigned axis combined with a negative-only other axis (e.g. `-5 10`)
+    returns None so out-of-bounds negative absolute coordinates remain strictly rejected.
+    """
     if len(tokens) < 2:
         return None
-    if not (re.fullmatch(_SIGNED_NUM, tokens[0]) and re.fullmatch(_SIGNED_NUM, tokens[1])):
+    t0, t1 = tokens[0], tokens[1]
+    if not (re.fullmatch(r"[+-]?\d+(?:\.\d+)?", t0) and re.fullmatch(r"[+-]?\d+(?:\.\d+)?", t1)):
         return None
-    dx = round(float(tokens[0]))
-    dy = round(float(tokens[1]))
+    s0 = bool(re.fullmatch(_SIGNED_NUM, t0))
+    s1 = bool(re.fullmatch(_SIGNED_NUM, t1))
+    if not (s0 or s1):
+        return None
+    # Require either BOTH signed (+/-) OR at least one explicit `+` sign (so `click -5 10` stays Rejected).
+    if not (s0 and s1) and not (t0.startswith("+") or t1.startswith("+")):
+        return None
+    vx = round(float(t0))
+    vy = round(float(t1))
     lim_x = max(width or 4096, 4096)
     lim_y = max(height or 4096, 4096)
-    if abs(dx) > lim_x or abs(dy) > lim_y:
+    if s0 and abs(vx) > lim_x:
         return None
-    return dx, dy
+    if s1 and abs(vy) > lim_y:
+        return None
+    if not s0:
+        if width is not None and not (0 <= vx < width):
+            return None
+        if vx < 0:
+            return None
+    if not s1:
+        if height is not None and not (0 <= vy < height):
+            return None
+        if vy < 0:
+            return None
+    return vx, vy, s0, s1
 
 
 def parse_line(line: str, *, width: int | None = None, height: int | None = None, index: int = 0,
@@ -421,7 +537,12 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
     if verb in {"move", "double"}:
         rel_xy = _parse_relative_xy(tokens, width, height)
         if rel_xy is not None:
-            return Command(verb, {"x": rel_xy[0], "y": rel_xy[1], "rel": True}, raw, index)
+            vx, vy, rx, ry = rel_xy
+            rargs: dict[str, Any] = {"x": vx, "y": vy, "rel": True}
+            if rx != ry:
+                rargs["rel_x"] = rx
+                rargs["rel_y"] = ry
+            return Command(verb, rargs, raw, index)
         xy = _nums(tokens, 2)
         if xy is None:
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
@@ -432,10 +553,12 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
     if verb == "click":
         rel_xy = _parse_relative_xy(tokens, width, height)
         if rel_xy is not None:
-            xy = list(rel_xy)
+            vx, vy, rx, ry = rel_xy
+            xy = [vx, vy]
             is_rel = True
         else:
             is_rel = False
+            rx = ry = False
             xy = _nums(tokens, 2)
             if xy is None:
                 return bad("click needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
@@ -456,6 +579,9 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         args: dict[str, Any] = {"x": xy[0], "y": xy[1], "button": button, "count": count}
         if is_rel:
             args["rel"] = True
+            if rx != ry:
+                args["rel_x"] = rx
+                args["rel_y"] = ry
         return Command("click", args, raw, index)
 
     if verb == "drag":
@@ -592,12 +718,20 @@ def format_command(cmd: Command) -> str:
     a = cmd.args
     if cmd.verb in {"move", "double"}:
         if a.get("rel"):
-            return f"{cmd.verb} {a['x']:+d} {a['y']:+d}"
+            rx = bool(a.get("rel_x", True))
+            ry = bool(a.get("rel_y", True))
+            sx = f"{a['x']:+d}" if rx else f"{a['x']}"
+            sy = f"{a['y']:+d}" if ry else f"{a['y']}"
+            return f"{cmd.verb} {sx} {sy}"
         return f"{cmd.verb} {a['x']} {a['y']}"
     if cmd.verb == "click":
         tail = f" {a['button']}" + (f" x{a['count']}" if a["count"] > 1 else "")
         if a.get("rel"):
-            return f"click {a['x']:+d} {a['y']:+d}{tail}"
+            rx = bool(a.get("rel_x", True))
+            ry = bool(a.get("rel_y", True))
+            sx = f"{a['x']:+d}" if rx else f"{a['x']}"
+            sy = f"{a['y']:+d}" if ry else f"{a['y']}"
+            return f"click {sx} {sy}{tail}"
         return f"click {a['x']} {a['y']}{tail}"
     if cmd.verb == "drag":
         if a.get("waypoints"):
@@ -610,6 +744,13 @@ def format_command(cmd: Command) -> str:
         return f"{cmd.verb} {a['x']} {a['y']} {a['w']} {a['h']}"
     if cmd.verb == "point_at":
         return f"point {a['x']} {a['y']}" + (f" {quote(a['label'])}" if a.get("label") else "")
+    if cmd.verb == "label":
+        col = f" {a['color']}" if a.get("color") else ""
+        return f"label {a['x']} {a['y']}{col} {quote(a['text'])}"
+    if cmd.verb == "polyline":
+        coords = " ".join(f"{px} {py}" for px, py in a.get("points", ()))
+        col = f" {a['color']}" if a.get("color") else ""
+        return f"polyline {coords}{col}"
     if cmd.verb == "circle":
         return f"circle {a['x']} {a['y']} {a['r']}"
     if cmd.verb == "arrow":
@@ -629,14 +770,18 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Command:
         return cmd
     a = dict(cmd.args)
     if a.get("rel") and "x" in a and "y" in a:
-        a["x"] = round(a["x"] / GRID * width)
-        a["y"] = round(a["y"] / GRID * height)
+        rx = bool(a.get("rel_x", True))
+        ry = bool(a.get("rel_y", True))
+        a["x"] = round(a["x"] / GRID * width) if rx else grid_to_px(a["x"], width)
+        a["y"] = round(a["y"] / GRID * height) if ry else grid_to_px(a["y"], height)
     else:
         for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
             if kx in a:
                 a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
         if a.get("waypoints"):
             a["waypoints"] = [(grid_to_px(px, width), grid_to_px(py, height)) for px, py in a["waypoints"]]
+        if a.get("points"):
+            a["points"] = [(grid_to_px(px, width), grid_to_px(py, height)) for px, py in a["points"]]
     if cmd.verb in {"inspect", "highlight"}:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
     if cmd.verb == "circle":

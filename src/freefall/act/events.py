@@ -71,19 +71,22 @@ TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
 def _resolve_xy(a: dict, mapping: Mapping, held: HeldState) -> tuple[float, float]:
-    """Resolve absolute screenshot coords or signed relative offsets (+X,-Y) to clamped global points."""
-    if a.get("rel"):
+    """Resolve absolute screenshot coords or signed relative offsets (+X,-Y, including mixed axes)."""
+    rel_x = bool(a.get("rel_x", a.get("rel", False)))
+    rel_y = bool(a.get("rel_y", a.get("rel", False)))
+    if rel_x or rel_y:
         if held.last_pointer is not None:
             bx, by = held.last_pointer
         else:
             bx, by = mapping.to_global(mapping.shot_w / 2, mapping.shot_h / 2)
         gdx, gdy = mapping.scale_delta(float(a["x"]), float(a["y"]))
+        abs_x, abs_y = mapping.to_global(a["x"], a["y"])
         min_x = mapping.origin_x
         min_y = mapping.origin_y
         max_x = mapping.origin_x + max(0.0, mapping.width_pt - 1.0)
         max_y = mapping.origin_y + max(0.0, mapping.height_pt - 1.0)
-        x = round(min(max(bx + gdx, min_x), max_x), 1)
-        y = round(min(max(by + gdy, min_y), max_y), 1)
+        x = round(min(max(bx + gdx, min_x), max_x), 1) if rel_x else abs_x
+        y = round(min(max(by + gdy, min_y), max_y), 1) if rel_y else abs_y
     else:
         x, y = mapping.to_global(a["x"], a["y"])
     held.last_pointer = (x, y)

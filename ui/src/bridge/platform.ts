@@ -5,7 +5,15 @@
  *   - Inside a plain Web browser / Mobile PWA: degrades cleanly to WebSocket-only mode.
  */
 
-import type { DockPosition, InkDrawData, KeepFocusMode, LiveEngine, ModelSpeed, MouseSpeed } from "../protocol/types";
+import type {
+  DockPosition,
+  InkDrawData,
+  KeepFocusMode,
+  LiveEngine,
+  LiveTransport,
+  ModelSpeed,
+  MouseSpeed,
+} from "../protocol/types";
 
 export type PlatformKind = "desktop-tauri" | "web" | "mobile-web";
 
@@ -18,6 +26,7 @@ export interface RuntimeInfo {
   supportsCredentialVault: boolean;
   supportsCompactWindow: boolean;
   supportsOverlayWindow: boolean;
+  isElevated?: boolean;
 }
 
 export interface OverlaySyncPayload {
@@ -44,6 +53,8 @@ export interface StoredSkydivePrefs {
   privacyMaskedApps: string;
   smartVad: boolean;
   liveEngine: LiveEngine;
+  liveTransport: LiveTransport;
+  saveRecordings: boolean;
 }
 
 export interface NativeAgentStatus {
@@ -137,6 +148,8 @@ export const DEFAULT_SKYDIVE_PREFS: StoredSkydivePrefs = {
   privacyMaskedApps: "",
   smartVad: true,
   liveEngine: "auto",
+  liveTransport: "auto",
+  saveRecordings: true,
 };
 
 export function loadStoredPrefs(): StoredSkydivePrefs {
@@ -177,6 +190,11 @@ export function loadStoredPrefs(): StoredSkydivePrefs {
         parsed.liveEngine === "gpt-live-1.2" || parsed.liveEngine === "gpt-realtime-2.1"
           ? parsed.liveEngine
           : "auto",
+      liveTransport:
+        parsed.liveTransport === "webrtc" || parsed.liveTransport === "websocket"
+          ? parsed.liveTransport
+          : "auto",
+      saveRecordings: typeof parsed.saveRecordings === "boolean" ? parsed.saveRecordings : true,
     };
   } catch {
     return { ...DEFAULT_SKYDIVE_PREFS };
@@ -220,7 +238,11 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   if (tauri) {
     try {
       const info = await tauri.invoke<RuntimeInfo>("get_runtime_info");
-      return { ...info, supportsOverlayWindow: info.supportsOverlayWindow ?? true };
+      return {
+        ...info,
+        supportsOverlayWindow: info.supportsOverlayWindow ?? true,
+        isElevated: info.isElevated ?? false,
+      };
     } catch {
       // Fallback if running in a Tauri preview without backend handler.
     }
@@ -229,12 +251,13 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.30",
+    appVersion: "0.3.31",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
     supportsCompactWindow: false,
     supportsOverlayWindow: false,
+    isElevated: false,
   };
 }
 
@@ -526,4 +549,20 @@ export async function syncOverlayWindow(visible: boolean, payload: OverlaySyncPa
   } catch {
     // Non-fatal outside Tauri overlay window.
   }
+}
+
+export async function relaunchAsAdmin(): Promise<boolean> {
+  const tauri = getTauri();
+  if (!tauri) {
+    throw new Error("仅 Windows 桌面客户端支持一键管理员权限重启");
+  }
+  return tauri.invoke<boolean>("relaunch_as_admin");
+}
+
+export async function openLocalPath(path: string): Promise<void> {
+  const tauri = getTauri();
+  if (!tauri) {
+    throw new Error("仅桌面客户端支持打开本地录像文件夹或回放文件");
+  }
+  await tauri.invoke<void>("open_local_path", { path });
 }

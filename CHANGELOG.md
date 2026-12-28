@@ -2,6 +2,21 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.31] — 2026-12-28 (Full Skydive Capability Parity: WebRTC Live Audio+Video, Freehand Screen Ink, Encrypted SQLite Workspace + Task Recordings & One-Click Admin Relaunch)
+- **WebRTC Direct Live Audio + Optional Video Transport (`live/webrtc.py`, `server/session.py`, `ui/src/protocol/webrtcLive.ts`, `ui/src/App.tsx`, `ui/src/components/SkydiveSettings.tsx`)**:
+  - Added native browser/WebView2 `RTCPeerConnection` client (`WebRTCLiveClient`) using Opus microphone audio, optional screen-share video track, and `oai-events` DataChannel bridged to VoxPilot's local Brain (`live.webrtc.offer` / `live.webrtc.answer` / `live.tool.call` / `live.tool.result`) while keeping the user's OpenAI API Key strictly inside Python.
+  - Python `exchange_webrtc_sdp()` negotiates SDP offers directly against OpenAI `POST /v1/realtime/calls` (with `/v1/realtime` compatibility fallback and automatic `gpt-live-1.2` → `gpt-realtime-2.1` tier fallback).
+  - Added Settings → Model **「实时音视频通道（WebRTC）」** selector (`auto` / `webrtc` / `websocket`): defaults to `auto` (WebRTC first, seamless automatic fallback to WebSocket under restricted networks).
+- **Freehand Screen Ink + Backdrop Dimming + Floating Callouts + Mixed-Axis Relative Coordinates (`commands.py`, `act/events.py`, `server/dispatch.py`, `brain/prompt.py`, `ui/src/components/OverlayCanvas.tsx`)**:
+  - Added `polyline X1 Y1 X2 Y2 ... [COLOR]`, `label X Y [COLOR] "text"`, and `bg on/off [COLOR]` commands across Parser, `WireSink`, Planner prompt, and transparent click-through `OverlayCanvas` (smooth quadratic-Bezier freehand strokes, floating callout pills, and subtle spotlight backdrop dimming).
+  - Upgraded relative pointer syntax to support mixed-axis nudges (`click +0 320`, `move 500 -25`) in addition to full relative pairs.
+- **Encrypted Local SQLite Task Workspace + Per-Task Virtual Scratchpad (VFS) + Automatic Task Session Recording (`workspace.py`, `session_recorder.py`, `server/session.py`, `ui/src/components/SkydiveSettings.tsx`)**:
+  - Added zero-dependency `EncryptedTaskWorkspace` (`workspace.sqlite3` WAL, `0o600`, Windows DPAPI key sealing + HMAC-SHA256 CTR & Encrypt-then-MAC + pre-redaction) storing tasks, per-task virtual scratchpad files (`notes/todo.md` with traversal & Windows reserved-name guards), searchable 30-day history, and recording indices.
+  - Added automatic `TaskSessionRecorder` capturing privacy-masked `FrameRing` frames + step captions into standalone interactive HTML5 replay players (`~/Documents/VoxPilot/Recordings/voxpilot_*.html`, plus automatic `.mp4` export when `ffmpeg` is available), manageable directly in Settings → Activity with one-click playback, folder open, and deletion.
+- **Windows Privilege Detection & One-Click Elevated Relaunch (`desktop/crates/voxpilot-desktop-core/src/lib.rs`, `desktop/src-tauri/src/lib.rs`, `ui/src/components/SkydiveDock.tsx`, `ui/src/components/SkydiveSettings.tsx`)**:
+  - Added pure Win32 `TokenElevation` check (`runtime.isElevated`), `relaunch_as_admin` (`ShellExecuteW(..., "runas", ...)` UAC elevation with clean Brain/Agent teardown), and safe-path-validated `open_local_path` for opening local Recordings.
+  - Added privilege status badge & one-click **「以管理员身份重启」** button in Settings → General AND directly on the Dock reply bubble whenever UIPI blocks an elevated target window.
+
 ## [v0.3.30] — 2026-12-25 (Skydive 5-Pillar Engineering Parity: Input ACK, Live Auto-Reconnect, Tab/Ctrl+Enter UX, Long-Task Checkpoints & Precision Pointer)
 - **Pillar 1 — Windows Input Delivery ACK + Mid-Typing Focus Circuit Breaker + Self-Window Exclusion (`act/win32.py`, `server/dispatch.py`, `server/session.py`, `live/agent.py`)**:
   - `Win32Backend` now verifies pointer arrival via `GetCursorPos` after `SendInput` (with brief settle retry) and immediately aborts Unicode typing if the foreground window HWND changes mid-string (`Keyboard focus changed during input`), preventing text from leaking into unexpected popups or UAC prompts.

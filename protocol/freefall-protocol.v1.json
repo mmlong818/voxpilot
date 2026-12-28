@@ -36,12 +36,15 @@
         "type": {"enum": [
           "session.create", "session.preferences", "session.reset_memory", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements", "routine.list", "routine.save", "routine.delete",
+          "live.start", "live.stop", "live.webrtc.offer", "live.tool.call",
+          "ax.result", "ax.elements", "routine.list", "routine.save", "routine.delete",
           "memory.get", "memory.refresh", "memory.forget", "demo.start", "demo.stop", "demo.cancel",
           "schedule.list", "schedule.save", "schedule.toggle", "schedule.delete", "schedule.run_now",
+          "workspace.get", "workspace.file.write", "workspace.file.delete", "recording.delete",
           "session.created", "session.preferences.updated", "session.memory.reset", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "routines.updated", "memory.updated", "demo.state", "task.progress", "schedules.updated"
+          "live.state", "live.transcript", "live.activity", "live.webrtc.answer", "live.tool.result",
+          "ax.query", "routines.updated", "memory.updated", "demo.state", "task.progress", "schedules.updated", "workspace.updated"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -62,18 +65,23 @@
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
         {"if": {"properties": {"type": {"const": "live.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveStart"}}}},
         {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "live.webrtc.offer"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveWebRTCOffer"}}}},
+        {"if": {"properties": {"type": {"const": "live.tool.call"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveToolCall"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "routine.list"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "routine.save"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineSave"}}}},
         {"if": {"properties": {"type": {"const": "routine.delete"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineDelete"}}}},
-        {"if": {"properties": {"type": {"enum": ["memory.get", "memory.refresh", "demo.cancel", "schedule.list"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"enum": ["memory.get", "memory.refresh", "demo.cancel", "schedule.list", "workspace.get"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "memory.forget"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemoryForget"}}}},
         {"if": {"properties": {"type": {"const": "demo.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DemoStart"}}}},
         {"if": {"properties": {"type": {"const": "demo.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DemoStop"}}}},
         {"if": {"properties": {"type": {"const": "schedule.save"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ScheduleSave"}}}},
         {"if": {"properties": {"type": {"const": "schedule.toggle"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ScheduleToggle"}}}},
         {"if": {"properties": {"type": {"enum": ["schedule.delete", "schedule.run_now"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ScheduleId"}}}},
+        {"if": {"properties": {"type": {"const": "workspace.file.write"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/WorkspaceFileWrite"}}}},
+        {"if": {"properties": {"type": {"const": "workspace.file.delete"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/WorkspaceFileDelete"}}}},
+        {"if": {"properties": {"type": {"const": "recording.delete"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RecordingDelete"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "session.preferences.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionPreferencesUpdated"}}}},
         {"if": {"properties": {"type": {"const": "session.memory.reset"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionMemoryReset"}}}},
@@ -89,12 +97,15 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
+        {"if": {"properties": {"type": {"const": "live.webrtc.answer"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveWebRTCAnswer"}}}},
+        {"if": {"properties": {"type": {"const": "live.tool.result"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveToolResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}},
         {"if": {"properties": {"type": {"const": "routines.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/RoutinesUpdated"}}}},
         {"if": {"properties": {"type": {"const": "memory.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/MemoryUpdated"}}}},
         {"if": {"properties": {"type": {"const": "demo.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/DemoState"}}}},
         {"if": {"properties": {"type": {"const": "task.progress"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskProgress"}}}},
-        {"if": {"properties": {"type": {"const": "schedules.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SchedulesUpdated"}}}}
+        {"if": {"properties": {"type": {"const": "schedules.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SchedulesUpdated"}}}},
+        {"if": {"properties": {"type": {"const": "workspace.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WorkspaceUpdated"}}}}
       ]
     },
     "BrainEnvelope": {
@@ -102,7 +113,7 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop", "session.reset_memory", "routine.list", "memory.get", "memory.refresh", "demo.cancel", "schedule.list"], "x-direction": "client-to-brain",
+      "x-events": ["input.audio.end", "live.stop", "session.reset_memory", "routine.list", "memory.get", "memory.refresh", "demo.cancel", "schedule.list", "workspace.get"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -135,7 +146,9 @@
         "privacy_mask_passwords": {"type": "boolean"},
         "privacy_masked_apps": {"type": ["string", "null"], "maxLength": 400},
         "smart_vad": {"type": "boolean"},
-        "live_engine": {"enum": ["auto", "gpt-live-1.2", "gpt-realtime-2.1"]}
+        "live_engine": {"enum": ["auto", "gpt-live-1.2", "gpt-realtime-2.1"]},
+        "live_transport": {"enum": ["auto", "webrtc", "websocket"]},
+        "save_recordings": {"type": "boolean"}
       },
       "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },
@@ -154,7 +167,9 @@
         "privacy_mask_passwords": {"type": "boolean"},
         "privacy_masked_apps": {"type": ["string", "null"], "maxLength": 400},
         "smart_vad": {"type": "boolean"},
-        "live_engine": {"enum": ["auto", "gpt-live-1.2", "gpt-realtime-2.1"]}
+        "live_engine": {"enum": ["auto", "gpt-live-1.2", "gpt-realtime-2.1"]},
+        "live_transport": {"enum": ["auto", "webrtc", "websocket"]},
+        "save_recordings": {"type": "boolean"}
       },
       "examples": [{"custom_instructions": "Use Chinese", "mouse_speed": "deliberate", "model_speed": "fastest", "keep_focus": "automatic"}]
     },
@@ -325,7 +340,9 @@
         "privacy_mask_passwords": {"type": "boolean"},
         "privacy_masked_apps": {"type": "string", "maxLength": 400},
         "smart_vad": {"type": "boolean"},
-        "live_engine": {"enum": ["auto", "gpt-live-1.2", "gpt-realtime-2.1"]}
+        "live_engine": {"enum": ["auto", "gpt-live-1.2", "gpt-realtime-2.1"]},
+        "live_transport": {"enum": ["auto", "webrtc", "websocket"]},
+        "save_recordings": {"type": "boolean"}
       },
       "examples": [{"mode": "dry-run", "custom_instructions": "", "mouse_speed": "balanced", "model_speed": "default", "keep_focus": "automatic", "confirmations": true}]
     },
@@ -583,7 +600,7 @@
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
       "type": "object", "required": ["shape", "params"], "additionalProperties": false,
       "properties": {
-        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear"]},
+        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "polyline", "backdrop", "clear"]},
         "params": {"type": "object"},
         "color": {"type": "string"},
         "ttl_ms": {"type": "integer", "minimum": 0}
@@ -658,6 +675,84 @@
       "type": "object", "required": ["query_id"], "additionalProperties": false,
       "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}},
       "examples": [{"query_id": "ax_1"}]
+    },
+    "WorkspaceFileWrite": {
+      "x-events": ["workspace.file.write"], "x-direction": "client-to-brain",
+      "type": "object", "required": ["path", "content"], "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 200},
+        "content": {"type": "string", "maxLength": 131072},
+        "task_id": {"type": "string", "maxLength": 64}
+      },
+      "examples": [{"path": "notes.md", "content": "Checklist item 1"}]
+    },
+    "WorkspaceFileDelete": {
+      "x-events": ["workspace.file.delete"], "x-direction": "client-to-brain",
+      "type": "object", "required": ["path"], "additionalProperties": false,
+      "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 200}},
+      "examples": [{"path": "notes.md"}]
+    },
+    "RecordingDelete": {
+      "x-events": ["recording.delete"], "x-direction": "client-to-brain",
+      "type": "object", "required": ["id"], "additionalProperties": false,
+      "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 64}},
+      "examples": [{"id": "rec_123456"}]
+    },
+    "WorkspaceUpdated": {
+      "x-events": ["workspace.updated"], "x-direction": "brain-to-client",
+      "type": "object", "required": ["encrypted", "tasks", "files", "recordings"], "additionalProperties": false,
+      "properties": {
+        "encrypted": {"type": "boolean"},
+        "dpapi_backed": {"type": "boolean"},
+        "recordings_dir": {"type": "string"},
+        "tasks": {"type": "array", "items": {"type": "object"}},
+        "files": {"type": "array", "items": {"type": "object"}},
+        "recordings": {"type": "array", "items": {"type": "object"}}
+      },
+      "examples": [{"encrypted": true, "dpapi_backed": false, "tasks": [], "files": [], "recordings": []}]
+    },
+    "LiveWebRTCOffer": {
+      "x-events": ["live.webrtc.offer"], "x-direction": "client-to-brain",
+      "type": "object", "required": ["offer_id", "sdp"], "additionalProperties": false,
+      "properties": {
+        "offer_id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "sdp": {"type": "string", "minLength": 1},
+        "provider": {"type": ["string", "null"]},
+        "has_video": {"type": "boolean"}
+      },
+      "examples": [{"offer_id": "rtc_1", "sdp": "v=0\r\n"}]
+    },
+    "LiveWebRTCAnswer": {
+      "x-events": ["live.webrtc.answer"], "x-direction": "brain-to-client",
+      "type": "object", "required": ["offer_id", "ok"], "additionalProperties": false,
+      "properties": {
+        "offer_id": {"type": "string"},
+        "ok": {"type": "boolean"},
+        "sdp": {"type": "string"},
+        "model": {"type": "string"},
+        "fallback_reason": {"type": "string"},
+        "error": {"type": "string"}
+      },
+      "examples": [{"offer_id": "rtc_1", "ok": true, "sdp": "v=0\r\n", "model": "gpt-realtime-2.1"}]
+    },
+    "LiveToolCall": {
+      "x-events": ["live.tool.call"], "x-direction": "client-to-brain",
+      "type": "object", "required": ["call_id", "name"], "additionalProperties": false,
+      "properties": {
+        "call_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "name": {"type": "string", "minLength": 1, "maxLength": 64},
+        "args": {"type": "object"}
+      },
+      "examples": [{"call_id": "call_1", "name": "say", "args": {"text": "done"}}]
+    },
+    "LiveToolResult": {
+      "x-events": ["live.tool.result"], "x-direction": "brain-to-client",
+      "type": "object", "required": ["call_id", "result"], "additionalProperties": false,
+      "properties": {
+        "call_id": {"type": "string"},
+        "result": {"type": "object"}
+      },
+      "examples": [{"call_id": "call_1", "result": {"ok": true}}]
     }
   }
 }

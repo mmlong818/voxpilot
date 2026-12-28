@@ -18,6 +18,7 @@ import type {
   DockPosition,
   KeepFocusMode,
   LiveEngine,
+  LiveTransport,
   MemorySnapshot,
   ModelSpeed,
   MouseSpeed,
@@ -28,6 +29,7 @@ import type {
   SessionMode,
   SessionPreferences,
   TaskUpdatedData,
+  WorkspaceSnapshot,
 } from "../protocol/types";
 import type { TimelineEntry } from "../state/sessionReducer";
 
@@ -64,6 +66,7 @@ interface SkydiveSettingsProps {
   canSaveLastRoutine: boolean;
   lastRoutineTitle: string;
   memorySnapshot: MemorySnapshot | null;
+  workspaceSnapshot: WorkspaceSnapshot | null;
   demoRecording: boolean;
   onClose: () => void;
   onUpdatePreferences: (patch: Partial<SessionPreferences>) => void;
@@ -81,6 +84,12 @@ interface SkydiveSettingsProps {
   onRunScheduleNow: (id: string) => void;
   onRefreshMemory: () => void;
   onForgetMemory: (app?: string, clearAll?: boolean) => void;
+  onRefreshWorkspace: () => void;
+  onWriteWorkspaceFile: (path: string, content: string) => void;
+  onDeleteWorkspaceFile: (path: string) => void;
+  onDeleteRecording: (id: string) => void;
+  onOpenLocalPath: (path: string) => Promise<void>;
+  onRelaunchAdmin: () => Promise<void>;
   onStartDemo: (name?: string) => void;
   onStopDemo: (name?: string) => void;
   onClearTimeline: () => void;
@@ -204,6 +213,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   canSaveLastRoutine,
   lastRoutineTitle,
   memorySnapshot,
+  workspaceSnapshot,
   demoRecording,
   onClose,
   onUpdatePreferences,
@@ -221,6 +231,12 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   onRunScheduleNow,
   onRefreshMemory,
   onForgetMemory,
+  onRefreshWorkspace,
+  onWriteWorkspaceFile,
+  onDeleteWorkspaceFile,
+  onDeleteRecording,
+  onOpenLocalPath,
+  onRelaunchAdmin,
   onStartDemo,
   onStopDemo,
   onClearTimeline,
@@ -266,6 +282,10 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   const [schedMsg, setSchedMsg] = useState("");
   const [memoryMsg, setMemoryMsg] = useState("");
   const [expandedMemApp, setExpandedMemApp] = useState<string | null>(null);
+  const [wsFilePath, setWsFilePath] = useState("");
+  const [wsFileContent, setWsFileContent] = useState("");
+  const [wsMsg, setWsMsg] = useState("");
+  const [elevating, setElevating] = useState(false);
   const [pairNotice, setPairNotice] = useState("");
   const [providerInput, setProviderInput] = useState("");
   const [nativeMode, setNativeMode] = useState<"dry-run" | "background">("background");
@@ -706,6 +726,41 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             <div className="sd-hint">
               点击前自动核对前台窗口（遇弹窗切屏立即拦截重看）· 等待您点“同意”期间若画面变化自动作废授权 · 高危发送/删除出错禁止盲目重发，并在完成后附验证回执。
             </div>
+
+            {runtime.supportsNativeBrain && (
+              <div className="sd-row" style={{ marginTop: 6 }}>
+                <div className="sd-row-label">
+                  <strong>系统运行权限（UIPI 提权支持）</strong>
+                  <span>
+                    {runtime.isElevated
+                      ? "当前已以管理员身份运行，可直接操作任务管理器、安装包、注册表等提权窗口。"
+                      : "当前为标准权限；如遇任务管理器或管理员终端点不动，可一键触发 Windows UAC 提权重启。"}
+                  </span>
+                </div>
+                {runtime.isElevated ? (
+                  <span className="sd-key-pill is-saved" style={{ flexShrink: 0 }}>
+                    管理员权限
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="sd-btn-ghost"
+                    disabled={elevating}
+                    onClick={async () => {
+                      setElevating(true);
+                      try {
+                        await onRelaunchAdmin();
+                      } catch (err) {
+                        setSandboxMsg(err instanceof Error ? err.message : String(err));
+                        setElevating(false);
+                      }
+                    }}
+                  >
+                    {elevating ? "正在提权重启…" : "以管理员身份重启"}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Group 3: Habits & Appearance */}
@@ -1303,6 +1358,24 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                   <option value="gpt-realtime-2.1">GPT-Realtime-2.1（经典实时语音）</option>
                 </select>
               </div>
+              <div className="sd-row" style={{ marginTop: 8 }}>
+                <div className="sd-row-label">
+                  <strong>实时音视频通道（WebRTC）</strong>
+                  <span>优先使用原生 WebRTC 低延迟直连（Opus 音频 + 画面流），若网络受限自动回退 WebSocket 通道</span>
+                </div>
+                <select
+                  className="sd-select"
+                  aria-label="实时音视频通道"
+                  value={preferences.live_transport ?? "auto"}
+                  onChange={(e) =>
+                    onUpdatePreferences({ live_transport: e.target.value as LiveTransport })
+                  }
+                >
+                  <option value="auto">自动（WebRTC 优先 · 失败自动回退）</option>
+                  <option value="webrtc">仅 WebRTC 直连（最低延迟）</option>
+                  <option value="websocket">仅 WebSocket 代理（兼容企业代理）</option>
+                </select>
+              </div>
             </div>
           )}
 
@@ -1846,7 +1919,203 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             </div>
           )}
 
+          {/* Encrypted Local Task Workspace & Task Session Recordings */}
           <div className="sd-row-col">
+            <div className="sd-row-head">
+              <strong>加密任务工作区与过程录像</strong>
+              <div className="sd-inline-group">
+                <span className="sd-key-pill is-saved" style={{ fontSize: 11 }}>
+                  {workspaceSnapshot?.dpapi_backed ? "SQLite · Windows DPAPI 加密" : "SQLite 本地加密"}
+                </span>
+                <button
+                  type="button"
+                  className="sd-btn-ghost"
+                  onClick={() => {
+                    onRefreshWorkspace();
+                    setWsMsg("已刷新工作区与录像索引。");
+                  }}
+                >
+                  刷新
+                </button>
+                {workspaceSnapshot?.recordings_dir && runtime.supportsNativeBrain && (
+                  <button
+                    type="button"
+                    className="sd-btn-ghost"
+                    onClick={async () => {
+                      try {
+                        await onOpenLocalPath(workspaceSnapshot.recordings_dir!);
+                      } catch (err) {
+                        setWsMsg(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                  >
+                    打开录像目录
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="sd-row" style={{ marginTop: 4 }}>
+              <div className="sd-row-label">
+                <strong>自动保存任务过程录像</strong>
+                <span>每次多步操作自动录制（隐私框已提前涂黑），保存为离线 HTML5 交互回放（装有 ffmpeg 时同步导出 MP4）</span>
+              </div>
+              <ToggleSwitch
+                checked={preferences.save_recordings !== false}
+                label="自动保存任务过程录像"
+                onChange={(next) => onUpdatePreferences({ save_recordings: next })}
+              />
+            </div>
+
+            {wsMsg && <div className="sd-hint">{wsMsg}</div>}
+
+            {/* Saved Session Recordings */}
+            <div className="sd-row-head" style={{ marginTop: 6 }}>
+              <strong>任务过程回放 ({workspaceSnapshot?.recordings?.length ?? 0})</strong>
+              <span className="sd-muted">仅存本机 · 可随时一键删除</span>
+            </div>
+            {workspaceSnapshot && workspaceSnapshot.recordings.length > 0 ? (
+              <div className="sd-list">
+                {workspaceSnapshot.recordings.slice(0, 10).map((rec) => (
+                  <div key={rec.id} className="sd-list-item">
+                    <div className="sd-list-head">
+                      <span className="sd-list-title">{rec.title || "任务回放"}</span>
+                      <span className="sd-muted">
+                        {rec.frame_count} 帧 · {rec.duration_s.toFixed(1)}s · {formatTimeShort(rec.created_at)}
+                      </span>
+                    </div>
+                    <div className="sd-inline-group">
+                      {runtime.supportsNativeBrain && (rec.mp4_path || rec.file_path) && (
+                        <button
+                          type="button"
+                          className="sd-btn-primary"
+                          style={{ fontSize: 11, padding: "2px 9px" }}
+                          onClick={async () => {
+                            try {
+                              await onOpenLocalPath(rec.mp4_path || rec.file_path);
+                            } catch (err) {
+                              setWsMsg(err instanceof Error ? err.message : String(err));
+                            }
+                          }}
+                        >
+                          {rec.mp4_path ? "播放 MP4" : "打开回放"}
+                        </button>
+                      )}
+                      {runtime.supportsNativeBrain && rec.mp4_path && rec.file_path && (
+                        <button
+                          type="button"
+                          className="sd-btn-ghost"
+                          style={{ fontSize: 11, padding: "2px 8px" }}
+                          onClick={async () => {
+                            try {
+                              await onOpenLocalPath(rec.file_path);
+                            } catch (err) {
+                              setWsMsg(err instanceof Error ? err.message : String(err));
+                            }
+                          }}
+                        >
+                          HTML5 回放
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="sd-btn-ghost"
+                        style={{ fontSize: 11, padding: "2px 8px" }}
+                        onClick={() => {
+                          onDeleteRecording(rec.id);
+                          setWsMsg(`已删除录像：${rec.title}`);
+                        }}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="sd-muted">暂无已保存的任务录像；开启上方开关并执行多步任务后自动生成。</div>
+            )}
+
+            {/* Virtual Task Scratchpad Files (VFS) */}
+            <div className="sd-row-head" style={{ marginTop: 8 }}>
+              <strong>虚拟草稿本（任务共享加密文件 · {workspaceSnapshot?.files?.length ?? 0}）</strong>
+              <span className="sd-muted">数据经加密存入本地 SQLite</span>
+            </div>
+            <form
+              className="sd-row-col"
+              style={{ gap: 6 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const p = wsFilePath.trim();
+                if (!p) return;
+                onWriteWorkspaceFile(p, wsFileContent);
+                setWsFilePath("");
+                setWsFileContent("");
+                setWsMsg(`已加密保存虚拟文件：${p}`);
+              }}
+            >
+              <div className="sd-inline-group">
+                <input
+                  className="sd-field"
+                  type="text"
+                  value={wsFilePath}
+                  onChange={(e) => setWsFilePath(e.target.value)}
+                  placeholder="虚拟路径（如 notes/todo.md）"
+                />
+                <button type="submit" className="sd-btn-ghost" disabled={!wsFilePath.trim()}>
+                  保存文件
+                </button>
+              </div>
+              <textarea
+                className="sd-textarea"
+                rows={2}
+                value={wsFileContent}
+                onChange={(e) => setWsFileContent(e.target.value)}
+                placeholder="输入给 AI 参考或暂存的任务草稿内容（如清单、模板、核对项）…"
+              />
+            </form>
+            {workspaceSnapshot && workspaceSnapshot.files.length > 0 && (
+              <div className="sd-list">
+                {workspaceSnapshot.files.slice(0, 8).map((f) => (
+                  <div key={f.id || f.path} className="sd-list-item">
+                    <div className="sd-list-head">
+                      <span className="sd-list-title">{f.path}</span>
+                      <span className="sd-muted">
+                        v{f.revision} · {f.byte_count}B
+                      </span>
+                    </div>
+                    {f.preview && <div className="sd-hint">{f.preview}</div>}
+                    <div className="sd-inline-group">
+                      <button
+                        type="button"
+                        className="sd-btn-ghost"
+                        style={{ fontSize: 11, padding: "2px 8px" }}
+                        onClick={() => {
+                          setWsFilePath(f.path);
+                          setWsFileContent(f.content ?? f.preview ?? "");
+                        }}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="sd-btn-ghost"
+                        style={{ fontSize: 11, padding: "2px 8px" }}
+                        onClick={() => {
+                          onDeleteWorkspaceFile(f.path);
+                          setWsMsg(`已删除虚拟文件：${f.path}`);
+                        }}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="sd-row-col sd-row-divider">
             <div className="sd-row-head">
               <strong>最近执行记录</strong>
               <div className="sd-inline-group">

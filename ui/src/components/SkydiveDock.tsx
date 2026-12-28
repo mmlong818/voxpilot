@@ -27,6 +27,8 @@ interface SkydiveDockProps {
   demoState?: DemoStateData | null;
   taskProgress?: TaskProgressData | null;
   lastReply: string | null;
+  elevatedRequired?: string | null;
+  isElevated?: boolean;
   pendingConfirm: ConfirmRequestData | null;
   inputRef?: React.RefObject<HTMLInputElement | null>;
   onInputChange: (value: string) => void;
@@ -41,6 +43,7 @@ interface SkydiveDockProps {
   onClearAllowedApp?: () => void;
   onStopDemo?: () => void;
   onCancelDemo?: () => void;
+  onRelaunchAdmin?: () => Promise<void>;
   onConfirmDecision: (confirmId: string, approved: boolean) => void;
 }
 
@@ -95,6 +98,8 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   demoState = null,
   taskProgress = null,
   lastReply,
+  elevatedRequired = null,
+  isElevated = false,
   pendingConfirm,
   inputRef,
   onInputChange,
@@ -109,6 +114,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   onClearAllowedApp,
   onStopDemo,
   onCancelDemo,
+  onRelaunchAdmin,
   onConfirmDecision,
 }) => {
   const [countdown, setCountdown] = useState<number>(pendingConfirm?.countdown_s ?? 15);
@@ -497,6 +503,17 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
           aria-live="polite"
         >
           <span className="sd-reply-text">{lastReply}</span>
+          {elevatedRequired && !isElevated && onRelaunchAdmin && (
+            <button
+              type="button"
+              className="sd-btn-primary"
+              style={{ fontSize: 11, padding: "3px 9px", flexShrink: 0 }}
+              title="当前目标窗口以管理员权限运行，点击触发 UAC 提权重启 VoxPilot"
+              onClick={() => void onRelaunchAdmin()}
+            >
+              以管理员身份重启
+            </button>
+          )}
           <button
             type="button"
             className="sd-reply-close"

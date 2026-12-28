@@ -18,8 +18,10 @@ import {
   listSavedKeys,
   loadStoredPrefs,
   loadStoredTimeline,
+  openLocalPath,
   openReleasesPage,
   openTokenCreatePage,
+  relaunchAsAdmin,
   removeAppNote,
   resetCleanBrowserProfile,
   saveApiKey,
@@ -61,6 +63,7 @@ import {
   type SessionMode,
   type SessionPreferences,
 } from "./protocol/types";
+import { WebRTCLiveClient } from "./protocol/webrtcLive";
 import { createInitialState, sessionReducer, type TimelineEntry } from "./state/sessionReducer";
 
 async function createSyntheticJpeg(width = 640, height = 360): Promise<Uint8Array | null> {
@@ -164,6 +167,8 @@ export const App: React.FC = () => {
         privacy_masked_apps: stored.privacyMaskedApps,
         smart_vad: stored.smartVad,
         live_engine: stored.liveEngine,
+        live_transport: stored.liveTransport,
+        save_recordings: stored.saveRecordings,
       },
     };
   });
@@ -188,17 +193,19 @@ export const App: React.FC = () => {
     }
   });
   const [recording, setRecording] = useState(false);
+  const [webrtcLiveOn, setWebrtcLiveOn] = useState(false);
   const [shareStream, setShareStream] = useState<MediaStream | null>(null);
   const [frameCount, setFrameCount] = useState(0);
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.30",
+    appVersion: "0.3.31",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
     supportsCompactWindow: false,
     supportsOverlayWindow: false,
+    isElevated: false,
   });
   const [brainProcess, setBrainProcess] = useState<BrainProcessStatus | null>(null);
   const [nativeAgent, setNativeAgent] = useState<NativeAgentStatus | null>(null);
@@ -221,6 +228,25 @@ export const App: React.FC = () => {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const liveMicModeRef = useRef<boolean>(false);
+  const webrtcClientRef = useRef<WebRTCLiveClient | null>(null);
+  const webrtcOfferWaitersRef = useRef<
+    Map<
+      string,
+      {
+        resolve: (ans: { sdp: string; model: string; fallbackReason?: string }) => void;
+        reject: (err: Error) => void;
+      }
+    >
+  >(new Map());
+  const liveToolWaitersRef = useRef<
+    Map<
+      string,
+      {
+        resolve: (res: Record<string, unknown>) => void;
+        reject: (err: Error) => void;
+      }
+    >
+  >(new Map());
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
   const sendCommandRef = useRef<(text: string) => Promise<void>>(async () => {});
   const manualDisconnectRef = useRef<boolean>(false);
@@ -356,6 +382,7 @@ export const App: React.FC = () => {
     onboardingOpen,
     settingsOpen,
     state.lastReply,
+    state.elevatedRequired,
     state.taskProgress,
     state.liveReconnecting,
     state.demoState?.recording,
@@ -423,6 +450,19 @@ export const App: React.FC = () => {
 
   const stopRecording = useCallback(() => {
     setRecording(false);
+    setWebrtcLiveOn(false);
+    if (webrtcClientRef.current) {
+      webrtcClientRef.current.stop();
+      webrtcClientRef.current = null;
+    }
+    for (const [, w] of webrtcOfferWaitersRef.current) {
+      w.reject(new Error("WebRTC session stopped"));
+    }
+    webrtcOfferWaitersRef.current.clear();
+    for (const [, w] of liveToolWaitersRef.current) {
+      w.reject(new Error("WebRTC session stopped"));
+    }
+    liveToolWaitersRef.current.clear();
     if (speechRecRef.current) {
       try {
         speechRecRef.current.stop();
@@ -551,6 +591,135 @@ export const App: React.FC = () => {
         },
       });
       micStreamRef.current = stream;
+
+      const transportPref = prefsRef.current.live_transport ?? "auto";
+      const canTryWebRTC =
+        hasOpenAiKey &&
+        state.connection === "connected" &&
+        transportPref !== "websocket" &&
+        typeof RTCPeerConnection !== "undefined";
+
+      if (canTryWebRTC) {
+        const preferredWebRTC =
+          prefsRef.current.live_engine === "gpt-realtime-2.1"
+            ? "openai-realtime:gpt-realtime-2.1"
+            : "openai-live:gpt-live-1.2";
+        dispatch({
+          type: "set_reply",
+          text: "正在通过 WebRTC 低延迟通道直连 OpenAI 实时音视频…",
+        });
+        const rtc = new WebRTCLiveClient({
+          sendOffer: (sdp, provider, hasVideo) =>
+            new Promise((resolve, reject) => {
+              const offerId = `rtc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+              const timer = window.setTimeout(() => {
+                webrtcOfferWaitersRef.current.delete(offerId);
+                reject(new Error("WebRTC SDP 握手超时"));
+              }, 15000);
+              webrtcOfferWaitersRef.current.set(offerId, {
+                resolve: (ans) => {
+                  window.clearTimeout(timer);
+                  resolve(ans);
+                },
+                reject: (err) => {
+                  window.clearTimeout(timer);
+                  reject(err);
+                },
+              });
+              const sent = clientRef.current?.sendWebRTCOffer(offerId, sdp, provider, Boolean(hasVideo));
+              if (!sent) {
+                window.clearTimeout(timer);
+                webrtcOfferWaitersRef.current.delete(offerId);
+                reject(new Error("大脑连接已断开"));
+              }
+            }),
+          onToolCall: (callId, name, args) =>
+            new Promise((resolve, reject) => {
+              const timer = window.setTimeout(() => {
+                liveToolWaitersRef.current.delete(callId);
+                reject(new Error("本地工具调用超时"));
+              }, 60000);
+              liveToolWaitersRef.current.set(callId, {
+                resolve: (res) => {
+                  window.clearTimeout(timer);
+                  resolve(res);
+                },
+                reject: (err) => {
+                  window.clearTimeout(timer);
+                  reject(err);
+                },
+              });
+              const sent = clientRef.current?.sendLiveToolCall(callId, name, args);
+              if (!sent) {
+                window.clearTimeout(timer);
+                liveToolWaitersRef.current.delete(callId);
+                reject(new Error("大脑连接已断开"));
+              }
+            }),
+          onTranscript: (role, text, final) => {
+            if (!final) return;
+            if (role === "user") {
+              dispatch({ type: "user_sent", text });
+            } else {
+              dispatch({ type: "set_reply", text });
+            }
+          },
+          onConnected: (model, hasVideo, fallbackReason) => {
+            setWebrtcLiveOn(true);
+            dispatch({
+              type: "set_reply",
+              text: `WebRTC 直连已就绪（${model}${hasVideo ? " · 音视频" : " · 实时语音"}）${
+                fallbackReason ? ` · ${fallbackReason}` : ""
+              }，直接说话即可。`,
+            });
+          },
+          onDisconnected: (reason) => {
+            webrtcClientRef.current = null;
+            setWebrtcLiveOn(false);
+            setRecording(false);
+            if (micStreamRef.current) {
+              for (const t of micStreamRef.current.getTracks()) t.stop();
+              micStreamRef.current = null;
+            }
+            if (reason) {
+              dispatch({ type: "set_reply", text: `WebRTC 实时语音已断开（${reason}）。` });
+            }
+          },
+        });
+        webrtcClientRef.current = rtc;
+        try {
+          let clonedVideo: MediaStream | null = null;
+          if (shareStream) {
+            const vTrack = shareStream.getVideoTracks()[0];
+            if (vTrack) clonedVideo = new MediaStream([vTrack.clone()]);
+          }
+          await rtc.start({
+            micStream: stream,
+            videoStream: clonedVideo,
+            provider: preferredWebRTC,
+          });
+          setRecording(true);
+          return;
+        } catch (rtcErr) {
+          rtc.stop();
+          webrtcClientRef.current = null;
+          setWebrtcLiveOn(false);
+          if (transportPref === "webrtc") {
+            for (const t of stream.getTracks()) t.stop();
+            micStreamRef.current = null;
+            dispatch({
+              type: "set_reply",
+              text: `WebRTC 直连失败：${rtcErr instanceof Error ? rtcErr.message : String(rtcErr)}（可在设置里切回“自动”以允许 WebSocket 回退）。`,
+            });
+            return;
+          }
+          dispatch({
+            type: "set_reply",
+            text: "WebRTC 通道暂不可用，已自动切换为 WebSocket 实时语音通道…",
+          });
+        }
+      }
+
       const ctx = new AudioContext();
       if (ctx.state === "suspended") {
         await ctx.resume();
@@ -593,18 +762,18 @@ export const App: React.FC = () => {
         text: err instanceof Error ? `无法访问麦克风：${err.message}` : "无法访问麦克风",
       });
     }
-  }, [savedKeys, state.connection]);
+  }, [savedKeys, shareStream, state.connection]);
 
   const handleToggleVoice = useCallback(() => {
-    if (recording || state.liveOn) {
+    if (recording || state.liveOn || webrtcLiveOn) {
       stopRecording();
     } else {
       void startRecording();
     }
-  }, [recording, state.liveOn, startRecording, stopRecording]);
+  }, [recording, state.liveOn, webrtcLiveOn, startRecording, stopRecording]);
 
   const handleEmergencyStop = useCallback(() => {
-    if (recording || state.liveOn) stopRecording();
+    if (recording || state.liveOn || webrtcLiveOn) stopRecording();
     clientRef.current?.sendEmergencyStop("escape");
     dispatch({ type: "clear_confirm" });
     dispatch({ type: "clear_ink" });
@@ -612,7 +781,7 @@ export const App: React.FC = () => {
       type: "set_reply",
       text: "已立即急停，控制权已完全归还给你。",
     });
-  }, [recording, state.liveOn, stopRecording]);
+  }, [recording, state.liveOn, webrtcLiveOn, stopRecording]);
 
   // Global double-Esc emergency stop (or single Esc to cancel reconnect) + Ctrl+D voice-text switch.
   useEffect(() => {
@@ -634,7 +803,7 @@ export const App: React.FC = () => {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
-        if (recording || state.liveOn || state.liveReconnecting) {
+        if (recording || state.liveOn || webrtcLiveOn || state.liveReconnecting) {
           stopRecording();
           inputRef.current?.focus();
         } else {
@@ -644,9 +813,33 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleEmergencyStop, recording, state.liveOn, state.liveReconnecting, startRecording, stopRecording]);
+  }, [handleEmergencyStop, recording, state.liveOn, webrtcLiveOn, state.liveReconnecting, startRecording, stopRecording]);
 
   const handleBrainEvent = useCallback((event: BrainEvent) => {
+    if (event.type === "live.webrtc.answer") {
+      const waiter = webrtcOfferWaitersRef.current.get(event.data.offer_id);
+      if (waiter) {
+        webrtcOfferWaitersRef.current.delete(event.data.offer_id);
+        if (event.data.ok && event.data.sdp) {
+          waiter.resolve({
+            sdp: event.data.sdp,
+            model: event.data.model || "gpt-realtime-2.1",
+            fallbackReason: event.data.fallback_reason,
+          });
+        } else {
+          waiter.reject(new Error(event.data.error || "WebRTC SDP 协商失败"));
+        }
+      }
+      return;
+    }
+    if (event.type === "live.tool.result") {
+      const waiter = liveToolWaitersRef.current.get(event.data.call_id);
+      if (waiter) {
+        liveToolWaitersRef.current.delete(event.data.call_id);
+        waiter.resolve(event.data.result || { ok: true });
+      }
+      return;
+    }
     dispatch({ type: "brain_event", event });
     if (
       event.type === "live.state" &&
@@ -669,6 +862,7 @@ export const App: React.FC = () => {
       clientRef.current?.listRoutines();
       clientRef.current?.getMemory();
       clientRef.current?.listSchedules();
+      clientRef.current?.getWorkspace();
     }
     if (event.type === "computer.commands" && prefsRef.current.mode === "dry-run") {
       clientRef.current?.ackCommands(
@@ -708,6 +902,8 @@ export const App: React.FC = () => {
         privacyMaskedApps: p.privacy_masked_apps ?? "",
         smartVad: p.smart_vad ?? true,
         liveEngine: p.live_engine ?? "auto",
+        liveTransport: p.live_transport ?? "auto",
+        saveRecordings: p.save_recordings ?? true,
       });
     },
     [handleBrainEvent, remoteToken],
@@ -777,6 +973,8 @@ export const App: React.FC = () => {
         privacyMaskedApps: p.privacy_masked_apps ?? "",
         smartVad: p.smart_vad ?? true,
         liveEngine: p.live_engine ?? "auto",
+        liveTransport: p.live_transport ?? "auto",
+        saveRecordings: p.save_recordings ?? true,
       });
     },
     [captureShield, dockPosition, replySize, replyStyle],
@@ -886,6 +1084,19 @@ export const App: React.FC = () => {
     async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed) return;
+      const lower = trimmed.toLowerCase();
+      const isStopWord =
+        lower === "stop" ||
+        lower === "cancel" ||
+        trimmed === "停止" ||
+        trimmed === "停下" ||
+        trimmed === "取消";
+      if (webrtcClientRef.current?.active && !isStopWord) {
+        dispatch({ type: "user_sent", text: trimmed });
+        if (webrtcClientRef.current.sendText(trimmed)) {
+          return;
+        }
+      }
       if (!runtime.supportsNativeBrain && frameCount === 0 && state.connection === "connected") {
         const jpeg = await createSyntheticJpeg();
         if (jpeg) {
@@ -905,6 +1116,23 @@ export const App: React.FC = () => {
     [frameCount, runtime.supportsNativeBrain, state.connection],
   );
   sendCommandRef.current = sendCommand;
+
+  const handleRelaunchAdmin = useCallback(async () => {
+    try {
+      dispatch({ type: "set_reply", text: "正在弹出 Windows 管理员授权（UAC），授权后将自动重启 VoxPilot…" });
+      await relaunchAsAdmin();
+    } catch (err) {
+      dispatch({
+        type: "set_reply",
+        text: err instanceof Error ? err.message : "未能以管理员身份重启，可右键桌面图标选择「以管理员身份运行」。",
+      });
+      throw err;
+    }
+  }, []);
+
+  const handleOpenLocalPath = useCallback(async (path: string) => {
+    await openLocalPath(path);
+  }, []);
 
   const stopScreenShare = useCallback(() => {
     if (shareTimerRef.current !== null) {
@@ -967,6 +1195,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     return () => {
       stopScreenShare();
+      if (webrtcClientRef.current) {
+        webrtcClientRef.current.stop();
+        webrtcClientRef.current = null;
+      }
       if (audioCtxRef.current) void audioCtxRef.current.close().catch(() => {});
     };
   }, [stopScreenShare]);
@@ -1119,7 +1351,7 @@ export const App: React.FC = () => {
               mode={state.mode}
               inputText={inputText}
               recording={recording}
-              liveOn={state.liveOn}
+              liveOn={state.liveOn || webrtcLiveOn}
               liveReconnecting={state.liveReconnecting}
               dockPosition={dockPosition}
               replyStyle={replyStyle}
@@ -1131,6 +1363,8 @@ export const App: React.FC = () => {
               demoState={state.demoState}
               taskProgress={state.taskProgress}
               lastReply={state.lastReply}
+              elevatedRequired={state.elevatedRequired}
+              isElevated={Boolean(runtime.isElevated)}
               pendingConfirm={state.pendingConfirm}
               inputRef={inputRef}
               onInputChange={setInputText}
@@ -1162,10 +1396,14 @@ export const App: React.FC = () => {
                   setSettingsOpen(true);
                 }
               }}
-              onDismissReply={() => dispatch({ type: "set_reply", text: null })}
+              onDismissReply={() => {
+                dispatch({ type: "set_reply", text: null });
+                dispatch({ type: "clear_elevated" });
+              }}
               onClearAllowedApp={() => handleUpdatePreferences({ allowed_app: "" })}
               onStopDemo={() => clientRef.current?.stopDemo(undefined, true)}
               onCancelDemo={() => clientRef.current?.cancelDemo()}
+              onRelaunchAdmin={runtime.supportsNativeBrain ? handleRelaunchAdmin : undefined}
               onConfirmDecision={handleConfirmDecision}
             />
 
@@ -1201,6 +1439,7 @@ export const App: React.FC = () => {
                 canSaveLastRoutine={state.canSaveLastRoutine}
                 lastRoutineTitle={state.lastRoutineTitle}
                 memorySnapshot={state.memorySnapshot}
+                workspaceSnapshot={state.workspaceSnapshot}
                 demoRecording={Boolean(state.demoState?.recording)}
                 onClose={() => setSettingsOpen(false)}
                 onUpdatePreferences={handleUpdatePreferences}
@@ -1235,6 +1474,20 @@ export const App: React.FC = () => {
                 onForgetMemory={(app, clearAll) => {
                   clientRef.current?.forgetMemory(app, clearAll);
                 }}
+                onRefreshWorkspace={() => {
+                  clientRef.current?.getWorkspace();
+                }}
+                onWriteWorkspaceFile={(path, content) => {
+                  clientRef.current?.writeWorkspaceFile(path, content);
+                }}
+                onDeleteWorkspaceFile={(path) => {
+                  clientRef.current?.deleteWorkspaceFile(path);
+                }}
+                onDeleteRecording={(id) => {
+                  clientRef.current?.deleteRecording(id);
+                }}
+                onOpenLocalPath={handleOpenLocalPath}
+                onRelaunchAdmin={handleRelaunchAdmin}
                 onStartDemo={(name) => {
                   clientRef.current?.startDemo(name);
                   setSettingsOpen(false);

@@ -266,14 +266,27 @@ class WireSink(Executor):
 
     async def _emit_guide_ink(self, cmd):
         s = self.s
+        color = str(cmd.args.get("color") or "#d97706")
         if cmd.verb == "circle":
-            await s.emit("ink.draw", shape="circle", params=cmd.args, color="#d97706", ttl_ms=8000)
+            await s.emit("ink.draw", shape="circle", params=cmd.args, color=color, ttl_ms=8000)
         elif cmd.verb == "arrow":
-            await s.emit("ink.draw", shape="arrow", params=cmd.args, color="#d97706", ttl_ms=8000)
+            await s.emit("ink.draw", shape="arrow", params=cmd.args, color=color, ttl_ms=8000)
         elif cmd.verb == "highlight":
-            await s.emit("ink.draw", shape="rect", params=cmd.args, color="#d97706", ttl_ms=8000)
-        elif cmd.verb == "point" and "x" in cmd.args and "y" in cmd.args:
-            await s.emit("ink.draw", shape="text", params=cmd.args, color="#d97706", ttl_ms=8000)
+            await s.emit("ink.draw", shape="rect", params=cmd.args, color=color, ttl_ms=8000)
+        elif cmd.verb == "polyline":
+            await s.emit("ink.draw", shape="polyline", params=cmd.args, color=color, ttl_ms=10000)
+        elif cmd.verb == "label":
+            await s.emit("ink.draw", shape="text", params=cmd.args, color=color, ttl_ms=10000)
+        elif cmd.verb == "backdrop":
+            await s.emit(
+                "ink.draw",
+                shape="backdrop",
+                params={"on": bool(cmd.args.get("on", True))},
+                color=str(cmd.args.get("color") or "rgba(15, 23, 42, 0.32)"),
+                ttl_ms=15000 if cmd.args.get("on", True) else 0,
+            )
+        elif cmd.verb in ("point", "point_at") and "x" in cmd.args and "y" in cmd.args:
+            await s.emit("ink.draw", shape="text", params=cmd.args, color=color, ttl_ms=8000)
         elif cmd.verb == "clear":
             await s.emit("ink.draw", shape="clear", params={})
 
@@ -300,7 +313,7 @@ class WireSink(Executor):
             await s.emit(
                 "ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200
             )
-        if s.mode == "guide":
+        if s.mode == "guide" or cmd.verb in ("circle", "arrow", "highlight", "polyline", "label", "backdrop", "clear"):
             await self._emit_guide_ink(cmd)
         item = dict(
             cmd_id=s.cmd_id,

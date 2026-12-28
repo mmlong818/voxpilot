@@ -13,6 +13,7 @@ import type {
   SessionPreferences,
   TaskProgressData,
   TaskUpdatedData,
+  WorkspaceSnapshot,
 } from "../protocol/types";
 
 export interface TimelineEntry {
@@ -51,6 +52,8 @@ export interface SessionState {
   canSaveLastRoutine: boolean;
   lastRoutineTitle: string;
   memorySnapshot: MemorySnapshot | null;
+  workspaceSnapshot: WorkspaceSnapshot | null;
+  elevatedRequired: string | null;
   demoState: DemoStateData | null;
   taskProgress: TaskProgressData | null;
   pendingConfirm: ConfirmRequestData | null;
@@ -66,6 +69,7 @@ export type SessionAction =
   | { type: "set_reply"; text: string | null }
   | { type: "brain_event"; event: BrainEvent }
   | { type: "clear_confirm" }
+  | { type: "clear_elevated" }
   | { type: "clear_ink" }
   | { type: "prune_expired_ink"; now: number }
   | { type: "clear_cursor" }
@@ -103,6 +107,8 @@ export function createInitialState(
       privacy_masked_apps: "",
       smart_vad: true,
       live_engine: "auto",
+      live_transport: "auto",
+      save_recordings: true,
     },
     timeline: initialTimeline.slice(-MAX_TIMELINE),
     tasks: [],
@@ -111,6 +117,8 @@ export function createInitialState(
     canSaveLastRoutine: false,
     lastRoutineTitle: "",
     memorySnapshot: null,
+    workspaceSnapshot: null,
+    elevatedRequired: null,
     demoState: null,
     taskProgress: null,
     pendingConfirm: null,
@@ -134,6 +142,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         label: action.status === "disconnected" ? "Idle" : state.label,
         liveOn: action.status === "disconnected" ? false : state.liveOn,
         liveReconnecting: action.status === "disconnected" ? null : state.liveReconnecting,
+        elevatedRequired: action.status === "disconnected" ? null : state.elevatedRequired,
         demoState: action.status === "disconnected" ? null : state.demoState,
         taskProgress: action.status === "disconnected" ? null : state.taskProgress,
         pendingConfirm: action.status === "disconnected" ? null : state.pendingConfirm,
@@ -171,6 +180,9 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
 
     case "clear_confirm":
       return { ...state, pendingConfirm: null };
+
+    case "clear_elevated":
+      return { ...state, elevatedRequired: null };
 
     case "clear_ink":
       return { ...state, inkShapes: [], lastTarget: null };
@@ -243,10 +255,12 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
           };
         }
 
-        case "say":
+        case "say": {
+          const isElev = ev.data.text.includes("管理员权限运行") || ev.data.text.includes("管理员身份运行");
           return {
             ...state,
             lastReply: ev.data.text,
+            elevatedRequired: isElev ? ev.data.text : state.elevatedRequired,
             timeline: appendTimeline(state.timeline, {
               id: ev.id,
               ts: ev.ts,
@@ -254,6 +268,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
               title: ev.data.text,
             }),
           };
+        }
 
         case "computer.commands": {
           let timeline = state.timeline;
@@ -468,10 +483,19 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
             schedules: Array.isArray(ev.data.schedules) ? ev.data.schedules : [],
           };
 
-        case "error":
+        case "workspace.updated":
+          return {
+            ...state,
+            workspaceSnapshot: ev.data,
+          };
+
+        case "error": {
+          const isElev =
+            ev.data.message.includes("管理员权限") || ev.data.message.includes("elevated_window");
           return {
             ...state,
             lastReply: ev.data.message,
+            elevatedRequired: isElev ? ev.data.message : state.elevatedRequired,
             timeline: appendTimeline(state.timeline, {
               id: ev.id,
               ts: ev.ts,
@@ -480,6 +504,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
               detail: ev.data.code,
             }),
           };
+        }
 
         default:
           return state;
