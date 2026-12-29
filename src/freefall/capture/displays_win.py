@@ -104,6 +104,7 @@ def list_displays(*, user32=None) -> list[DisplayGeometry]:
         if not api.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
             return True
         rect = info.rcMonitor
+        dpi_scale = query_monitor_dpi_scale(hmonitor) if user32 is None else 1.0
         found.append(
             DisplayGeometry(
                 display_id=_display_number(info.szDevice, len(found) + 1),
@@ -113,6 +114,8 @@ def list_displays(*, user32=None) -> list[DisplayGeometry]:
                 height_pt=float(rect.bottom - rect.top),
                 scale=1.0,
                 is_main=bool(info.dwFlags & MONITORINFOF_PRIMARY),
+                dpi_scale=float(dpi_scale),
+                device=str(info.szDevice or ""),
             )
         )
         return True

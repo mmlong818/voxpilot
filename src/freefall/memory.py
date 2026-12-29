@@ -225,6 +225,144 @@ class FolderEntry:
         )
 
 
+@dataclass
+class DisplayEntry:
+    display_id: int
+    device: str = ""
+    is_main: bool = True
+    x: int = 0
+    y: int = 0
+    width_px: int = 0
+    height_px: int = 0
+    dpi_scale: float = 1.0
+    aspect_label: str = "16:9"
+    is_4k: bool = False
+    is_ultrawide: bool = False
+    is_portrait: bool = False
+    capture_w: int = 0
+    capture_h: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def label(self) -> str:
+        role = "主屏" if self.is_main else f"副屏#{self.display_id}"
+        dpi_pct = f" {int(round(self.dpi_scale * 100))}%" if self.dpi_scale and abs(self.dpi_scale - 1.0) > 0.01 else ""
+        tags = []
+        if self.is_4k:
+            tags.append("4K")
+        if self.aspect_label:
+            tags.append(self.aspect_label)
+        tag_str = f" {' '.join(tags)}" if tags else ""
+        cap_str = f" -> 截屏 {self.capture_w}×{self.capture_h}" if self.capture_w and self.capture_h else ""
+        return f"{role} {self.width_px}×{self.height_px}{dpi_pct}{tag_str}{cap_str}"
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> DisplayEntry | None:
+        try:
+            did = int(raw.get("display_id") or 0)
+            w = int(raw.get("width_px") or 0)
+            h = int(raw.get("height_px") or 0)
+        except (TypeError, ValueError):
+            return None
+        if w <= 0 or h <= 0:
+            return None
+        return cls(
+            display_id=did or 1,
+            device=_clean_text(raw.get("device") or "", 48),
+            is_main=bool(raw.get("is_main", did == 1)),
+            x=int(raw.get("x") or 0),
+            y=int(raw.get("y") or 0),
+            width_px=w,
+            height_px=h,
+            dpi_scale=round(float(raw.get("dpi_scale") or 1.0), 4),
+            aspect_label=_clean_text(raw.get("aspect_label") or "", 32),
+            is_4k=bool(raw.get("is_4k", False)),
+            is_ultrawide=bool(raw.get("is_ultrawide", False)),
+            is_portrait=bool(raw.get("is_portrait", False)),
+            capture_w=int(raw.get("capture_w") or 0),
+            capture_h=int(raw.get("capture_h") or 0),
+        )
+
+
+def scan_local_displays(
+    *,
+    base_max_edge: int = 1600,
+    displays_override: list[Any] | None = None,
+) -> list[DisplayEntry]:
+    """Enumerate attached monitors with physical resolution, DPI scale, aspect form factor, and adaptive capture size."""
+    from .capture.gate import adaptive_capture_size, classify_display_profile
+
+    raw_displays = displays_override
+    if raw_displays is None:
+        try:
+            from .capture.displays import list_displays
+
+            raw_displays = list_displays()
+        except Exception:
+            raw_displays = []
+    out: list[DisplayEntry] = []
+    for idx, d in enumerate(raw_displays or [], start=1):
+        w = int(round(float(getattr(d, "width_pt", 0) or 0)))
+        h = int(round(float(getattr(d, "height_pt", 0) or 0)))
+        if w <= 0 or h <= 0:
+            continue
+        dpi_scale = float(getattr(d, "dpi_scale", 0.0) or 0.0)
+        if dpi_scale <= 0.0:
+            sc = float(getattr(d, "scale", 1.0) or 1.0)
+            dpi_scale = sc if sc > 0 else 1.0
+        prof = classify_display_profile(w, h, dpi_scale=dpi_scale)
+        cw, ch = adaptive_capture_size(w, h, base_max_edge=base_max_edge, dpi_scale=dpi_scale)
+        out.append(
+            DisplayEntry(
+                display_id=int(getattr(d, "display_id", idx) or idx),
+                device=_clean_text(str(getattr(d, "device", "") or ""), 48),
+                is_main=bool(getattr(d, "is_main", idx == 1)),
+                x=int(round(float(getattr(d, "x", 0) or 0))),
+                y=int(round(float(getattr(d, "y", 0) or 0))),
+                width_px=w,
+                height_px=h,
+                dpi_scale=round(dpi_scale, 4),
+                aspect_label=str(prof["aspect_label"]),
+                is_4k=bool(prof["is_4k"]),
+                is_ultrawide=bool(prof["is_ultrawide"]),
+                is_portrait=bool(prof["is_portrait"]),
+                capture_w=cw,
+                capture_h=ch,
+            )
+        )
+    out.sort(key=lambda item: (not item.is_main, item.x, item.y, item.display_id))
+    return out
+
+
+def diff_display_inventory(prev: list[DisplayEntry], curr: list[DisplayEntry]) -> list[str]:
+    """Summarize meaningful changes between two display snapshots (monitor count, resolution, DPI)."""
+    if not prev or not curr:
+        return []
+    changes: list[str] = []
+    if len(prev) != len(curr):
+        changes.append(f"显示器数量变化：{len(prev)} → {len(curr)}")
+    prev_by_id = {d.display_id: d for d in prev}
+    for d in curr:
+        old = prev_by_id.get(d.display_id)
+        if old is None:
+            changes.append(f"新增显示器：{d.label()}")
+            continue
+        if (old.width_px, old.height_px) != (d.width_px, d.height_px):
+            changes.append(
+                f"屏幕#{d.display_id} 分辨率变化：{old.width_px}×{old.height_px} → {d.width_px}×{d.height_px}"
+            )
+        if abs(old.dpi_scale - d.dpi_scale) >= 0.05:
+            changes.append(
+                f"屏幕#{d.display_id} 缩放变化：{int(round(old.dpi_scale * 100))}% → {int(round(d.dpi_scale * 100))}%"
+            )
+    curr_ids = {d.display_id for d in curr}
+    for old in prev:
+        if old.display_id not in curr_ids:
+            changes.append(f"移除显示器：屏幕#{old.display_id} ({old.width_px}×{old.height_px})")
+    return changes[:6]
+
+
 def _should_skip_dir(name: str) -> bool:
     low = (name or "").strip().lower()
     if not low or low.startswith(".") or low.startswith("$"):
@@ -398,7 +536,7 @@ def scan_local_folders(
 
 
 class EnvAtlas:
-    """Persistent disk & directory atlas of the user's computer (auto-refreshable)."""
+    """Persistent disk, directory & multi-monitor display atlas of the user's computer (auto-refreshable)."""
 
     def __init__(
         self,
@@ -407,15 +545,18 @@ class EnvAtlas:
         home_dir: Path | None = None,
         drives: list[DriveEntry] | None = None,
         folders: list[FolderEntry] | None = None,
+        displays: list[DisplayEntry] | None = None,
     ) -> None:
         self.path = Path(path).expanduser()
         self._home_dir = home_dir
         self._lock = threading.Lock()
         self._drives: list[DriveEntry] = list(drives) if drives is not None else []
         self._folders: list[FolderEntry] = list(folders) if folders is not None else []
+        self._displays: list[DisplayEntry] = list(displays) if displays is not None else []
+        self._display_changes: list[str] = []
         self._updated_at: float = 0.0
         self._refreshing: bool = False
-        if drives is None and folders is None:
+        if drives is None and folders is None and displays is None:
             self._load()
 
     @classmethod
@@ -431,18 +572,32 @@ class EnvAtlas:
             return
         drives = [d for item in (raw.get("drives") or []) if isinstance(item, dict) and (d := DriveEntry.from_dict(item))]
         folders = [f for item in (raw.get("folders") or []) if isinstance(item, dict) and (f := FolderEntry.from_dict(item))]
+        displays = [
+            disp
+            for item in (raw.get("displays") or [])
+            if isinstance(item, dict) and (disp := DisplayEntry.from_dict(item))
+        ]
+        raw_changes = [
+            _clean_text(str(c), 120)
+            for c in (raw.get("display_changes") or [])
+            if isinstance(c, str) and c.strip()
+        ]
         with self._lock:
             self._drives = drives
             self._folders = folders[:MAX_FOLDERS]
+            self._displays = displays
+            self._display_changes = raw_changes[:6]
             self._updated_at = float(raw.get("updated_at") or 0.0)
 
     def _save(self) -> None:
         with self._lock:
             payload = {
-                "version": 1,
+                "version": 2,
                 "updated_at": round(self._updated_at, 1),
                 "drives": [d.to_dict() for d in self._drives],
                 "folders": [f.to_dict() for f in self._folders],
+                "displays": [d.to_dict() for d in self._displays],
+                "display_changes": list(self._display_changes[:6]),
             }
         try:
             _atomic_write_json(self.path, payload)
@@ -455,16 +610,43 @@ class EnvAtlas:
                 return True
             return (time.time() - self._updated_at) >= max_age_s
 
-    def refresh_sync(self) -> dict[str, Any]:
+    def refresh_sync(self, *, displays_override: list[Any] | None = None) -> dict[str, Any]:
         drives = scan_local_drives()
         folders = scan_local_folders(home_dir=self._home_dir, drives=drives)
+        displays = scan_local_displays(displays_override=displays_override)
         now = time.time()
         with self._lock:
+            prev_displays = list(self._displays)
+            changes = diff_display_inventory(prev_displays, displays)
             self._drives = drives
             self._folders = folders
+            if displays or displays_override is not None:
+                self._displays = displays
+            if changes:
+                self._display_changes = changes
             self._updated_at = now
         self._save()
         return self.stats()
+
+    def refresh_displays_only(self, *, displays_override: list[Any] | None = None) -> list[DisplayEntry]:
+        """Lightweight display-only re-inventory (fast <2ms Win32 check on hotplug/startup)."""
+        displays = scan_local_displays(displays_override=displays_override)
+        if not displays and displays_override is None:
+            with self._lock:
+                return list(self._displays)
+        changed = False
+        with self._lock:
+            prev_displays = list(self._displays)
+            changes = diff_display_inventory(prev_displays, displays)
+            if changes or [d.to_dict() for d in prev_displays] != [d.to_dict() for d in displays]:
+                changed = True
+                self._displays = displays
+                if changes:
+                    self._display_changes = changes
+                self._updated_at = max(self._updated_at, time.time())
+        if changed:
+            self._save()
+        return displays
 
     def refresh_async(self, *, force: bool = False, max_age_s: float = ATLAS_STALE_S) -> None:
         with self._lock:
@@ -491,6 +673,9 @@ class EnvAtlas:
                     for d in self._drives
                 ],
                 "folders_count": len(self._folders),
+                "display_count": len(self._displays),
+                "displays": [d.to_dict() for d in self._displays],
+                "display_changes": list(self._display_changes[:6]),
                 "updated_at": self._updated_at,
             }
 
@@ -516,9 +701,21 @@ class EnvAtlas:
         with self._lock:
             drives = list(self._drives)
             folders = list(self._folders)
-        if not drives and not folders:
+            displays = list(self._displays)
+        if not drives and not folders and not displays:
             return ""
-        lines = ["Persistent PC Directory Atlas (local folders already discovered on this computer):"]
+        lines = ["Persistent PC Environment Atlas (local disks, folders, and displays already discovered):"]
+        if displays:
+            disp_bits = [
+                f"#{d.display_id}({'主屏' if d.is_main else '副屏'} {d.aspect_label}"
+                f"{' 4K' if d.is_4k else ''}, DPI {int(round(d.dpi_scale * 100))}%)"
+                for d in displays[:6]
+            ]
+            lines.append(
+                f"- Displays ({len(displays)}): "
+                + "; ".join(disp_bits)
+                + " (topology reference only; ALWAYS write X Y coordinates strictly in the attached Screenshot WxH grid)"
+            )
         if drives:
             drv_str = ", ".join(
                 f"{d.root}{f'[{d.label}]' if d.label else ''} ({d.free_gb:.0f}GB free)"
@@ -1538,6 +1735,9 @@ class MemoryHub:
             "bookmarks_count": self.bookmarks.count(),
             "drives": atlas_stats["drives"],
             "folders_count": atlas_stats["folders_count"],
+            "display_count": atlas_stats["display_count"],
+            "displays": atlas_stats["displays"],
+            "display_changes": atlas_stats["display_changes"],
             "refreshed_at": round(refreshed, 1),
             "auto_refresh_hours": round(IDLE_REFRESH_INTERVAL_S / 3600.0, 1),
             "recent_added_apps": rc["added"],

@@ -179,11 +179,18 @@ def build_context(
         lines.append("Notes: " + " | ".join(notes[-5:]))
     screen = f"Screenshot: {frame.width}x{frame.height} px"
     if d is not None:
-        unit = "px" if sys.platform == "win32" else "pt"
-        screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
+        if sys.platform == "win32":
+            screen += f" of display #{d.display_id} (physical monitor {d.width_pt:.0f}x{d.height_pt:.0f} px — NEVER use physical coords)"
+        else:
+            screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} pt)"
     screen += f", captured at t={frame.t:.2f}s"
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
+    else:
+        screen += (
+            f"; ALL X Y coordinates MUST be exact pixels in 0..{frame.width - 1} x 0..{frame.height - 1} "
+            "(do NOT normalize to 0-1000)"
+        )
     lines.append(screen)
     if cursor_px is not None:
         cx, cy = cursor_px

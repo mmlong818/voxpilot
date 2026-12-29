@@ -14,16 +14,19 @@ from ..safety.gate import SafetyGate
 
 
 def target(cmd, frame):
+    meta = getattr(frame, "meta", {}) or {}
+    disp = getattr(frame, "display", None)
+    display_id = meta.get("display", getattr(disp, "display_id", 0) if disp is not None else 0)
     if cmd.verb in ELEMENT_REF_VERBS:
         el = cmd.args["element"]
-        return dict(x=el["x"] + el["w"] // 2, y=el["y"] + el["h"] // 2, display=frame.meta.get("display", 0))
+        return dict(x=el["x"] + el["w"] // 2, y=el["y"] + el["h"] // 2, display=display_id)
     if cmd.verb not in COORD_VERBS or cmd.args.get("rel"):
         return None
     a = cmd.args
     return dict(
         x=a.get("x", a.get("x1")),
         y=a.get("y", a.get("y1")),
-        display=frame.meta.get("display", 0),
+        display=display_id,
     )
 
 
@@ -177,6 +180,9 @@ class WireGate(SafetyGate):
             if x is not None and y is not None:
                 preview_rect = {"x": max(0, int(x) - 26), "y": max(0, int(y) - 26), "w": 52, "h": 52}
         if preview_rect is not None:
+            if pre_frame is not None:
+                preview_rect["frame_w"] = int(pre_frame.width)
+                preview_rect["frame_h"] = int(pre_frame.height)
             await s.emit("ink.draw", shape="rect", params=preview_rect, color="#dc2626", ttl_ms=15000)
         await s.label("Waiting for you")
         try:
@@ -323,6 +329,9 @@ class WireSink(Executor):
             mode=s.mode,
             mouse_speed=getattr(s, "mouse_speed", "balanced"),
         )
+        if getattr(frame, "width", 0) > 0 and getattr(frame, "height", 0) > 0:
+            item["frame_w"] = int(frame.width)
+            item["frame_h"] = int(frame.height)
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb in ELEMENT_REF_VERBS:

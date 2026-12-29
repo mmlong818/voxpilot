@@ -543,19 +543,31 @@ class LiveAgent:
         return key
 
     async def tool_find(self, target: str = "") -> dict:
+        cap = getattr(self.s, "capture", None)
+        if cap is not None and hasattr(cap, "refresh_display_now"):
+            await asyncio.to_thread(cap.refresh_display_now)
         f = await self.resolver.find(target, wait_s=0.6)
         if f is None:
             return {"ok": True, "found": False, "target": target}
-        await self.s.emit("ink.draw", shape="circle", params={"x": f.x - 14, "y": f.y - 14, "w": 28, "h": 28}, color="#4285ff", ttl_ms=900)
+        frame = self.s.ring.newest()
+        params = {"x": f.x - 14, "y": f.y - 14, "w": 28, "h": 28}
+        if frame is not None:
+            params["frame_w"] = int(frame.width)
+            params["frame_h"] = int(frame.height)
+        await self.s.emit("ink.draw", shape="circle", params=params, color="#4285ff", ttl_ms=900)
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
+        m = REF.search(line)
+        if m:
+            cap = getattr(self.s, "capture", None)
+            if cap is not None and hasattr(cap, "refresh_display_now"):
+                await asyncio.to_thread(cap.refresh_display_now)
         frame = self.s.ring.newest()
         fw = frame.width if frame else None
         fh = frame.height if frame else None
         is_scroll = line.lstrip().lower().startswith("scroll")
-        m = REF.search(line)
         if m:
             desc = m.group(1) or m.group(2)
             if desc:

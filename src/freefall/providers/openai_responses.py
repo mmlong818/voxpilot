@@ -11,24 +11,36 @@ from . import _http
 from .base import Frame, Message, ProviderError, StreamTiming
 
 
-def image_part(frame: Frame):
+def _supports_original_detail(model: str) -> bool:
+    m = (model or "").strip().lower()
+    return m.startswith(("gpt-6", "gpt-5.4", "gpt-5.5", "gpt-5.6")) or any(
+        tok in m for tok in ("terra", "sol", "astra", "luna")
+    )
+
+
+def image_part(frame: Frame, *, model: str = ""):
     raw = frame.jpeg
     mime = "image/png" if raw.startswith(b"\x89PNG") else "image/jpeg"
     data = base64.b64encode(raw).decode("ascii")
     part = {"type": "input_image", "image_url": f"data:{mime};base64," + data}
-    if (getattr(frame, "label", "") or "").startswith("inspect"):
+    if model:
+        if _supports_original_detail(model):
+            part["detail"] = "original"
+        else:
+            part["detail"] = "high"
+    elif (getattr(frame, "label", "") or "").startswith("inspect"):
         part["detail"] = "high"
     return part
 
 
-def inputs(messages, images):
+def inputs(messages, images, *, model: str = ""):
     items = [{"role": m.role, "content": m.content} for m in messages]
     if images:
         if not items or items[-1]["role"] != "user":
             items.append({"role": "user", "content": ""})
         text = items[-1]["content"]
         parts = [{"type": "input_text", "text": text}] if text else []
-        items[-1]["content"] = parts + [image_part(f) for f in images]
+        items[-1]["content"] = parts + [image_part(f, model=model) for f in images]
     return items
 
 
@@ -79,7 +91,7 @@ class OpenAIResponses:
         self.timing = StreamTiming()
         body = {
             "model": self.model,
-            "input": inputs(messages, images),
+            "input": inputs(messages, images, model=self.model),
             "stream": True,
             "store": False,
             "max_output_tokens": max_tokens,

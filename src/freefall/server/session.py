@@ -107,6 +107,9 @@ class Session:
         self.live_engine = "auto"
         self.live_transport = "auto"
         self.save_recordings = True
+        self.target_display = int(getattr(cfg, "display", 0) or 0)  # 0 = auto follow active screen, 1..N = pinned display
+        self._webrtc_resolver = None
+        self._webrtc_refs: dict = {}
         self._workspace = None
         self._active_task_recorder = None
         self.last_task_steps: tuple[str, list[str]] | None = None
@@ -274,6 +277,16 @@ class Session:
             if not isinstance(data["save_recordings"], bool):
                 raise ValueError("invalid save_recordings")
             self.save_recordings = data["save_recordings"]
+        if "target_display" in data:
+            val = data["target_display"]
+            if type(val) is not int or not 0 <= val <= 16:
+                raise ValueError("invalid target_display")
+            self.target_display = val
+            if self.capture is not None and hasattr(self.capture, "refresh_display_now"):
+                try:
+                    self.capture.refresh_display_now()
+                except Exception:
+                    pass
         if "mode" in data:
             next_mode = data["mode"]
             if next_mode != self.mode:
@@ -296,6 +309,7 @@ class Session:
             "live_engine": self.live_engine,
             "live_transport": self.live_transport,
             "save_recordings": self.save_recordings,
+            "target_display": self.target_display,
         }
 
     async def reset_memory(self):
@@ -355,6 +369,7 @@ class Session:
                 "live_engine",
                 "live_transport",
                 "save_recordings",
+                "target_display",
             )
         })
         self._loop = asyncio.get_running_loop()
@@ -364,7 +379,8 @@ class Session:
                 from ..memory import get_memory_hub
 
                 get_app_catalog(self.cfg.data_dir)
-                get_memory_hub(self.cfg.data_dir)
+                hub = get_memory_hub(self.cfg.data_dir)
+                hub.atlas.refresh_displays_only()
             except Exception:
                 pass
             self._warm_provider_pool()
@@ -413,16 +429,23 @@ class Session:
             masked_apps=parse_masked_apps(self.privacy_masked_apps),
         )
 
+    def _resolve_host_display(self, fg_window: dict | None = None):
+        from ..capture.displays import pick_active_display
+
+        fg_rect = fg_window.get("rect") if isinstance(fg_window, dict) and not fg_window.get("is_self") else None
+        idx = int(self.target_display or 0)
+        return pick_active_display(idx, fg_rect=fg_rect)
+
     def _start_host_capture(self):
         try:
             from ..capture.backends import make_backend
             from ..capture.capturer import Capturer
-            from ..capture.displays import pick_display
             from ..capture.gate import ChangeGate
 
+            initial_display = self._resolve_host_display()
             self.capture = Capturer(
                 make_backend("auto", self.cfg.exclude_bundle_ids),
-                pick_display(self.cfg.display),
+                initial_display,
                 self.clock,
                 self.ring,
                 fps=self.cfg.fps,
@@ -430,6 +453,8 @@ class Session:
                 jpeg_quality=self.cfg.jpeg_quality,
                 gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
                 mask_provider=self._host_mask_provider,
+                display_resolver=self._resolve_host_display,
+                adaptive_resolution=True,
             ).start()
         except Exception as exc:
             self.last_error = f"host capture unavailable: {type(exc).__name__}: {exc}"[:300]
@@ -1018,6 +1043,11 @@ class Session:
                 error=redact(str(exc))[:220],
             )
 
+    def _ensure_webrtc_resolver(self):
+        if self._webrtc_resolver is None:
+            self._webrtc_resolver = self._build_live_resolver()
+        return self._webrtc_resolver
+
     async def handle_live_tool_call(self, data: dict) -> None:
         """Execute a Live tool call bridged from WebRTC DataChannel through our SafetyGate + Resolver."""
         call_id = str(data.get("call_id") or "").strip()
@@ -1031,9 +1061,62 @@ class Session:
                 if text:
                     await self.emit("say", text=text[:400])
                 result: dict = {"ok": True}
+            elif name == "find":
+                target_desc = str(args.get("target") or "").strip()
+                if not target_desc:
+                    result = {"ok": False, "error": "missing target"}
+                else:
+                    if self.capture is not None and hasattr(self.capture, "refresh_display_now"):
+                        await asyncio.to_thread(self.capture.refresh_display_now)
+                    resolver = self._ensure_webrtc_resolver()
+                    found = await resolver.find(target_desc, wait_s=0.6)
+                    if found is None:
+                        result = {"ok": True, "found": False, "target": target_desc}
+                    else:
+                        ref_key = f"t{len(self._webrtc_refs) + 1}"
+                        self._webrtc_refs[ref_key] = found
+                        frame = self.ring.newest()
+                        params = {"x": found.x - 14, "y": found.y - 14, "w": 28, "h": 28}
+                        if frame is not None:
+                            params["frame_w"] = int(frame.width)
+                            params["frame_h"] = int(frame.height)
+                        await self.emit("ink.draw", shape="circle", params=params, color="#4285ff", ttl_ms=900)
+                        result = {"ok": True, "found": True, "ref": ref_key, "label": found.label, "via": found.via}
             elif name == "act":
-                lines = [str(x) for x in (args.get("lines") or []) if isinstance(x, str)]
-                out = await self.live_act(lines[:12])
+                from ..live.agent import REF
+
+                raw_lines = [str(x).strip() for x in (args.get("lines") or []) if isinstance(x, str) and x.strip()]
+                if any(REF.search(ln) for ln in raw_lines[:12]):
+                    if self.capture is not None and hasattr(self.capture, "refresh_display_now"):
+                        await asyncio.to_thread(self.capture.refresh_display_now)
+                resolver = self._ensure_webrtc_resolver()
+                resolved_lines: list[str] = []
+                frame = self.ring.newest()
+                fw = frame.width if frame else None
+                fh = frame.height if frame else None
+                for ln in raw_lines[:12]:
+                    m = REF.search(ln)
+                    if m:
+                        desc = m.group(1) or m.group(2)
+                        is_scroll = ln.lstrip().lower().startswith("scroll")
+                        if desc:
+                            found = await resolver.find(desc)
+                            if found is None:
+                                if is_scroll:
+                                    ln = ln[: m.start()] + f"{(fw // 2) if fw else 640} {(fh // 2) if fh else 360}" + ln[m.end():]
+                                else:
+                                    raise ValueError(f"could not find {desc!r} on screen")
+                            else:
+                                ref_key = f"t{len(self._webrtc_refs) + 1}"
+                                self._webrtc_refs[ref_key] = found
+                                ln = ln[: m.start()] + f"{found.x} {found.y}" + ln[m.end():]
+                        else:
+                            found = self._webrtc_refs.get(m.group(3))
+                            if found is None:
+                                raise ValueError(f"unknown ref {m.group(3)}")
+                            ln = ln[: m.start()] + f"{found.x} {found.y}" + ln[m.end():]
+                    resolved_lines.append(ln)
+                out = await self.live_act(resolved_lines)
                 result = {"ok": True, "results": out}
             elif name == "task":
                 op = str(args.get("op") or "status").lower()
@@ -1432,6 +1515,10 @@ class Session:
     def _refresh_host_elements(self, frame=None) -> None:
         """Scan the Windows foreground window via UIA into `self.elements` (bounded <180ms)."""
         try:
+            if frame is None and self.capture is not None and hasattr(self.capture, "refresh_display_now"):
+                switched_frame = self.capture.refresh_display_now()
+                if switched_frame is not None:
+                    frame = switched_frame
             frame = frame or self.ring.newest()
             if frame is None:
                 self.elements.clear()
@@ -1503,16 +1590,38 @@ class Session:
             snap = await asyncio.to_thread(hub.refresh_environment_sync)
             await self.emit("memory.updated", **snap)
             bm_note = f"、{snap['bookmarks_count']} 条备用收藏夹" if snap.get("bookmarks_count") else ""
+            disp_note = f"、{snap['display_count']} 块显示器" if snap.get("display_count") else ""
             added = snap.get("recent_added_apps") or []
             chg_note = f"（新发现：{'、'.join(added[:3])}）" if added else ""
             await self.emit(
                 "say",
                 text=(
-                    f"已更新电脑环境记忆：识别 {snap['apps_count']} 个软件{bm_note}、"
+                    f"已更新电脑环境记忆：识别 {snap['apps_count']} 个软件{bm_note}{disp_note}、"
                     f"{len(snap['drives'])} 个磁盘、{snap['folders_count']} 个常用目录{chg_note}。"
                 ),
             )
             return None
+        if self.host_exec and key is None and provider is None:
+            import re as _re
+
+            _disp_auto = cleaned_stop in {"自动跟随屏幕", "自动切屏", "跟随当前屏幕", "auto display"}
+            _disp_main = cleaned_stop in {"切到主屏", "切换到主屏", "切回主屏", "看主屏", "切到屏幕1", "切换到屏幕1", "切到第一块屏", "切到第一个屏幕"}
+            _disp_sub = cleaned_stop in {"切到副屏", "切换到副屏", "看副屏", "切到第二块屏", "切到第二个屏幕"}
+            _disp_num_m = _re.fullmatch(r"(?:切(?:换)?到|看)(?:第)?(?:屏幕|显示器)\s*(\d{1,2})", cleaned_stop)
+            if _disp_auto or _disp_main or _disp_sub or _disp_num_m:
+                if _disp_auto:
+                    next_disp = 0
+                elif _disp_main:
+                    next_disp = 1
+                elif _disp_sub:
+                    next_disp = 2
+                else:
+                    next_disp = max(0, min(16, int(_disp_num_m.group(1))))
+                self.apply_preferences({"target_display": next_disp})
+                await self.emit("session.preferences.updated", **self.preferences_dict())
+                label = "自动跟随当前活动屏幕" if next_disp == 0 else ("主屏（屏幕 #1）" if next_disp == 1 else f"屏幕 #{next_disp}")
+                await self.emit("say", text=f"✓ 已将操作视野切换为：{label}。")
+                return None
         # Direct safe folder-organize lane (non-destructive subfolder sorting, always gated by confirmation!)
         if self.host_exec and key is None and provider is None and (mode or self.mode) not in {"guide", "dry-run"}:
             from ..file_tools import detect_organize_request, execute_folder_organize, plan_folder_organize
@@ -2094,8 +2203,34 @@ class Session:
             if self._live_reconnect_task is asyncio.current_task():
                 self._live_reconnect_task = None
 
+    def _build_live_resolver(self, *, decider=None):
+        from ..live import ProviderGrounder, Resolver
+
+        cfg = self.cfg
+        grounder = None
+        grounder_spec = self._pick_grounder_spec()
+        if grounder_spec:
+            try:
+                grounder_cfg = cfg
+                # Use reasoning_effort="low" for GPT-6/GPT-5 visual grounding so coordinate
+                # precision stays sharp (unlike "none", which degrades visual localization) while
+                # keeping latency ~1s and avoiding long thinking loops.
+                try:
+                    grounder_cfg = replace(cfg, reasoning_effort="low")
+                except TypeError:
+                    grounder_cfg = cfg
+                grounder = ProviderGrounder(grounder_spec, grounder_cfg)
+            except Exception:
+                grounder = None
+        ax = self.ax_query if "ax.query" in self.capabilities else (
+            self._host_ax_elements_for_live if self.host_exec and sys.platform == "win32" else None
+        )
+        eff_decider = decider if decider is not None else get_decider(cfg.decider, cfg)
+        chooser = None if getattr(eff_decider, "name", "") == "local" else eff_decider
+        return Resolver(ax, grounder, self.ring.newest, chooser=chooser)
+
     async def live_start(self, provider=None, *, _from_reconnect: bool = False):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..live import LiveAgent, make_backend
         from ..redact import redact
 
         if not _from_reconnect:
@@ -2115,25 +2250,8 @@ class Session:
             if not _from_reconnect:
                 await self.emit("live.state", on=False, provider=chosen_live, error=f"无法开启实时音视频：{err}")
             raise ValueError(f"live session failed to start: {err}")
-        grounder = None
-        grounder_spec = self._pick_grounder_spec()
-        if grounder_spec:
-            try:
-                grounder_cfg = cfg
-                # Grounding only outputs one `click X Y` line: always use reasoning_effort="none"
-                # so gpt-6.1-terra responds in ~300ms and never spends max_output_tokens on reasoning.
-                try:
-                    grounder_cfg = replace(cfg, reasoning_effort="none")
-                except TypeError:
-                    grounder_cfg = cfg
-                grounder = ProviderGrounder(grounder_spec, grounder_cfg)
-            except Exception:
-                grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else (
-            self._host_ax_elements_for_live if self.host_exec and sys.platform == "win32" else None
-        )
         decider = get_decider(cfg.decider, cfg)
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
+        resolver = self._build_live_resolver(decider=decider)
         agent = LiveAgent(self, backend, resolver, decider, smart_vad=self.smart_vad)
         try:
             await agent.start()

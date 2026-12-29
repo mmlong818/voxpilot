@@ -63,6 +63,7 @@ export interface ConnectOptions {
   liveEngine?: LiveEngine;
   liveTransport?: LiveTransport;
   saveRecordings?: boolean;
+  targetDisplay?: number;
   displays?: DisplayInfo[];
   clientName?: string;
 }
@@ -151,6 +152,7 @@ export class VoxPilotClient {
           live_engine: opts.liveEngine ?? "auto",
           live_transport: opts.liveTransport ?? "auto",
           save_recordings: opts.saveRecordings ?? true,
+          target_display: typeof opts.targetDisplay === "number" ? opts.targetDisplay : 0,
           capabilities: ["voice.out"],
         },
       });

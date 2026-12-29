@@ -337,7 +337,8 @@ class Win32Backend:
         raise ValueError(f"unknown event kind {e.kind}")
 
     def _verify_cursor_arrived(self, target_x: float, target_y: float, *, tolerance_px: float = 36.0) -> None:
-        """Verify Windows actually moved the cursor after SendInput (catches UIPI / clip rejection)."""
+        """Verify Windows actually moved the cursor after SendInput (catches UIPI / clip rejection),
+        and snap exact pixel coordinates if Windows mixed-DPI multi-monitor scaling shifted the first move."""
         get_pos = getattr(self._user32, "GetCursorPos", None)
         if get_pos is None:
             return
@@ -348,7 +349,29 @@ class Win32Backend:
             return
         if not ok:
             return
-        if abs(pt.x - target_x) > tolerance_px or abs(pt.y - target_y) > tolerance_px:
+        err_x = abs(pt.x - target_x)
+        err_y = abs(pt.y - target_y)
+        # Windows mixed-DPI multi-monitor quirk: a single absolute SendInput across monitors
+        # with different DPI scales (e.g. 150% -> 100%) often lands at a scaled offset on the
+        # first hop; SetCursorPos + a second SendInput snaps it to the exact physical pixel.
+        if err_x > 2.0 or err_y > 2.0:
+            set_pos = getattr(self._user32, "SetCursorPos", None)
+            if set_pos is not None:
+                try:
+                    set_pos(int(round(target_x)), int(round(target_y)))
+                except Exception:
+                    pass
+            try:
+                self._dispatch(self._move_inputs(target_x, target_y))
+            except Exception:
+                pass
+            try:
+                if bool(get_pos(ctypes.byref(pt))):
+                    err_x = abs(pt.x - target_x)
+                    err_y = abs(pt.y - target_y)
+            except Exception:
+                return
+        if err_x > tolerance_px or err_y > tolerance_px:
             # Brief 12ms settle retry before reporting unacknowledged movement.
             time.sleep(0.012)
             try:

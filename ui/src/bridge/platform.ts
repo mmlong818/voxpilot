@@ -34,6 +34,8 @@ export interface OverlaySyncPayload {
   cursor: { x: number; y: number } | null;
   mouseSpeed: MouseSpeed;
   reply: string | null;
+  viewWidth?: number;
+  viewHeight?: number;
 }
 
 export type ReplyBubbleStyle = "glass" | "dark" | "accent";
@@ -65,6 +67,7 @@ export interface StoredSkydivePrefs {
   liveEngine: LiveEngine;
   liveTransport: LiveTransport;
   saveRecordings: boolean;
+  targetDisplay: number;
 }
 
 export interface NativeAgentStatus {
@@ -161,6 +164,7 @@ export const DEFAULT_SKYDIVE_PREFS: StoredSkydivePrefs = {
   liveEngine: "auto",
   liveTransport: "auto",
   saveRecordings: true,
+  targetDisplay: 0,
 };
 
 export function loadStoredPrefs(): StoredSkydivePrefs {
@@ -171,6 +175,7 @@ export function loadStoredPrefs(): StoredSkydivePrefs {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SKYDIVE_PREFS };
     const parsed = JSON.parse(raw) as Partial<StoredSkydivePrefs>;
+    const rawDisp = typeof parsed.targetDisplay === "number" ? Math.trunc(parsed.targetDisplay) : 0;
     return {
       customInstructions:
         typeof parsed.customInstructions === "string" ? parsed.customInstructions : "",
@@ -207,6 +212,7 @@ export function loadStoredPrefs(): StoredSkydivePrefs {
           ? parsed.liveTransport
           : "auto",
       saveRecordings: typeof parsed.saveRecordings === "boolean" ? parsed.saveRecordings : true,
+      targetDisplay: rawDisp >= 0 && rawDisp <= 16 ? rawDisp : 0,
     };
   } catch {
     return { ...DEFAULT_SKYDIVE_PREFS };
@@ -263,7 +269,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.32",
+    appVersion: "0.3.33",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,

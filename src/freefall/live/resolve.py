@@ -95,31 +95,59 @@ def describe(c: dict) -> str:
     return f"{c.get('role', '')} '{name}'".strip()
 
 
+CONTAINER_ROLES = {"AXDocument", "AXPane", "AXWindow", "AXGroup", "AXApplication", "AXWebArea"}
+_POS_TOP = ("上面", "上方", "顶部", "最上", "top", "upper")
+_POS_BOTTOM = ("下面", "下方", "底部", "最下", "bottom", "lower")
+_POS_LEFT = ("左侧", "左边", "最左", "left")
+_POS_RIGHT = ("右侧", "右边", "最右", "right")
+_POS_TOKENS = {"上面", "上方", "顶部", "下面", "下方", "底部", "左侧", "左边", "右侧", "右边", "右上角", "左上角", "右下角", "左下角"}
+
+
+def _positional_bias(target: str, c: dict) -> float:
+    low = target.lower()
+    y = float(c.get("y", 0) or 0)
+    x = float(c.get("x", 0) or 0)
+    bias = 0.0
+    if any(k in low for k in _POS_TOP) or "右上" in low or "左上" in low:
+        bias += -y * 1e-4
+    elif any(k in low for k in _POS_BOTTOM) or "右下" in low or "左下" in low:
+        bias += y * 1e-4
+    if any(k in low for k in _POS_LEFT) or "左上" in low or "左下" in low:
+        bias += -x * 1e-4
+    elif any(k in low for k in _POS_RIGHT) or "右上" in low or "右下" in low:
+        bias += x * 1e-4
+    return bias
+
+
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
+    role = c.get("role", "")
+    if role in CONTAINER_ROLES and (not roles or role not in roles):
+        return 0.0
+    if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
+        return 0.0
     cw = set(words(candidate_text(c)))
     if not target_words:
-        s = 0.6 if roles else 0.0
-    else:
-        hit = sum(
-            1
-            for w in target_words
-            if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) >= 2)
-        )
-        s = hit / len(target_words)
-    role = c.get("role", "")
+        # Never blindly pick an arbitrary button/input when there are no content words.
+        return 0.0
+    hit = sum(
+        1
+        for w in target_words
+        if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) >= 2)
+    )
+    if hit == 0:
+        return 0.0
+    s = hit / len(target_words)
     if roles:
         s = s + 0.3 if role in roles else s * 0.5
     if role == "AXStaticText":
         s *= 0.8
     elif role not in INTERACTIVE:
         s *= 0.6
-    if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
-        s = 0.0
     return min(s, 1.0)
 
 
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
-    """Best AX candidate for a description, with ordinals ("second result")."""
+    """Best AX candidate for a description, with ordinals ("second result") and spatial hints."""
     toks = words(target)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None
@@ -129,7 +157,18 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     for rw, rset in ROLE_WORDS.items():
         if not rw.isascii() and rw in target:
             roles = (roles or set()) | rset
-    content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
+    # Drop positional modifiers and role suffix words so e.g. "上方地址栏" focuses on "地址"
+    # and "刷新按钮" focuses on "刷新" instead of diluting scores with bigrams like "新按".
+    cleaned_target = target
+    for pt in _POS_TOKENS:
+        cleaned_target = cleaned_target.replace(pt, " ")
+    for rw in ROLE_WORDS:
+        if not rw.isascii() and len(rw) >= 2 and rw in cleaned_target and rw not in {"地址栏", "搜索框", "输入框", "文本框"}:
+            cleaned_target = cleaned_target.replace(rw, " ")
+    content_toks = words(cleaned_target) if cleaned_target.strip() else toks
+    content = [t for t in content_toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS and t not in _POS_TOKENS]
+    if not content:
+        content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS and t not in _POS_TOKENS]
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
@@ -138,7 +177,7 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     if best < threshold:
         return None
     if ordinal is None:
-        s, c = max(scored, key=lambda sc: (sc[0], -sc[1].get("y", 0)))
+        s, c = max(scored, key=lambda sc: (round(sc[0], 4), _positional_bias(target, sc[1]), -sc[1].get("y", 0)))
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
@@ -180,17 +219,29 @@ class ProviderGrounder:
         from ..commands import GRID, NORM1000, coordinate_space, grid_to_frame
 
         grid = coordinate_space(self.provider) == NORM1000  # e.g. Gemini models point on a 0-1000 grid
-        units = (f"on a 0-{GRID} grid (0 0 top-left, {GRID} {GRID} bottom-right)" if grid
-                 else f"in screenshot pixels (the screenshot is {frame.width}x{frame.height})")
+        if grid:
+            units = f"on a 0-{GRID} grid (0 0 top-left, {GRID} {GRID} bottom-right)"
+        else:
+            units = (
+                f"in exact integer screenshot pixels for this {frame.width}x{frame.height} image "
+                f"(0 <= X < {frame.width}, 0 <= Y < {frame.height}; origin 0 0 top-left, "
+                f"bottom-right {frame.width - 1} {frame.height - 1}; DO NOT normalize to 0-1000)"
+            )
         prompt = (
-            f"Click the center of: {target}.\n"
-            f"Reply with exactly one line `click X Y` {units}, or `say \"not found\"` if it is not visible."
+            f"Locate the exact visual center of: {target}.\n"
+            f"Reply with ONLY one line `click X Y` {units}, or `say \"not found\"` if it is not clearly visible."
         )
-        msgs = [Message("system", "You are a GUI grounding model. Output one command line only."), Message("user", prompt)]
+        msgs = [
+            Message(
+                "system",
+                "You are a precision GUI visual grounding model. Inspect the attached screenshot carefully "
+                "and output ONLY one exact `click X Y` command line targeting the center of the requested control.",
+            ),
+            Message("user", prompt),
+        ]
         text = ""
         self.calls += 1
-        # Use 512 tokens so reasoning-capable vision models (e.g. gpt-6.1-terra)
-        # never hit response.incomplete before emitting `click X Y`.
+        # Allow enough output tokens for low-effort visual reasoning before emitting `click X Y`.
         async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=512):
             text += chunk
         t = getattr(self.provider, "timing", None)
@@ -225,7 +276,10 @@ class Resolver:
         self.ax_query = ax_query
         self.grounder = grounder
         self.frame = frame
-        self.chooser = chooser  # a Decider; None disables the choice tier
+        # Never use the offline regex `LocalDecider` stub as an AX choice picker:
+        # without an LLM it ties every option equally and blindly clicks options[0]
+        # (often a full-window Electron Document/Pane center) instead of calling the grounder!
+        self.chooser = None if getattr(chooser, "name", "") == "local" else chooser
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
@@ -238,7 +292,13 @@ class Resolver:
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
         from ..decide.base import Question
 
-        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0][: self.max_choices]
+        if self.chooser is None or getattr(self.chooser, "name", "") == "local":
+            return None
+        usable = [
+            c
+            for c in cands
+            if c.get("w", 0) > 0 and c.get("h", 0) > 0 and c.get("role", "") not in CONTAINER_ROLES
+        ][: self.max_choices]
         if not usable:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.
@@ -252,7 +312,7 @@ class Resolver:
             options=options,
         )
         try:
-            answers = await asyncio.wait_for(self.chooser.decide([q]), 6)
+            answers = await asyncio.wait_for(self.chooser.decide([q], text=target), 6)
         except Exception:
             return None
         a = answers[0] if answers else None

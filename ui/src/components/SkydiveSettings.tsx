@@ -568,6 +568,68 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                 ))}
               </div>
             </div>
+
+            <div className="sd-row" style={{ marginTop: 8 }}>
+              <div className="sd-row-label">
+                <strong>多屏操作视野</strong>
+                <span>
+                  自动跟随当前活动窗口所在屏幕，或锁定指定显示器；4K/带鱼屏自动按比例提升截屏精度（语音也可说「切到副屏 / 切回主屏 / 自动跟随屏幕」）
+                </span>
+              </div>
+              <select
+                className="sd-select"
+                aria-label="多屏操作视野"
+                value={preferences.target_display ?? 0}
+                onChange={(e) => onUpdatePreferences({ target_display: Number(e.target.value) || 0 })}
+              >
+                <option value={0}>
+                  自动跟随当前活动屏幕（推荐
+                  {memorySnapshot?.display_count && memorySnapshot.display_count > 1
+                    ? ` · 已检出 ${memorySnapshot.display_count} 屏`
+                    : ""}
+                  ）
+                </option>
+                {(memorySnapshot?.displays && memorySnapshot.displays.length > 0
+                  ? memorySnapshot.displays
+                  : [
+                      {
+                        display_id: 1,
+                        is_main: true,
+                        x: 0,
+                        y: 0,
+                        width_px: 0,
+                        height_px: 0,
+                        dpi_scale: 1,
+                        aspect_label: "",
+                        capture_w: 0,
+                        capture_h: 0,
+                      },
+                      {
+                        display_id: 2,
+                        is_main: false,
+                        x: 0,
+                        y: 0,
+                        width_px: 0,
+                        height_px: 0,
+                        dpi_scale: 1,
+                        aspect_label: "",
+                        capture_w: 0,
+                        capture_h: 0,
+                      },
+                    ]
+                ).map((d) => (
+                  <option key={d.display_id} value={d.display_id}>
+                    {`屏幕 #${d.display_id} (${d.is_main ? "主屏" : "副屏"})${
+                      d.width_px > 0
+                        ? ` · ${d.width_px}×${d.height_px} ${Math.round((d.dpi_scale || 1) * 100)}%${
+                            d.aspect_label ? ` ${d.aspect_label}` : ""
+                          }`
+                        : ""
+                    }`}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {/* Group 2: Safety & Privacy */}
@@ -1202,9 +1264,40 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                       memorySnapshot.bookmarks_count ?? 0
                     } 条浏览器备用收藏夹 · ${memorySnapshot.drives.length} 个磁盘（${
                       memorySnapshot.drives.slice(0, 4).join("、") || "扫描中"
-                    }）· ${memorySnapshot.folders_count} 个常用目录`
-                  : "连接大脑后自动盘点本机已装软件、浏览器备用收藏夹与磁盘目录（收藏夹仅在本地无软件时按需检索，不占额度）。"}
+                    }）· ${memorySnapshot.folders_count} 个常用目录${
+                      typeof memorySnapshot.display_count === "number" && memorySnapshot.display_count > 0
+                        ? ` · ${memorySnapshot.display_count} 块显示器`
+                        : ""
+                    }`
+                  : "连接大脑后自动盘点本机已装软件、显示器分辨率/DPI 拓扑、浏览器备用收藏夹与磁盘目录（收藏夹仅在本地无软件时按需检索，不占额度）。"}
               </div>
+              {memorySnapshot?.displays && memorySnapshot.displays.length > 0 && (
+                <div className="sd-hint" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {memorySnapshot.displays.map((d) => (
+                    <span
+                      key={d.display_id}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "2px 7px",
+                        borderRadius: 6,
+                        background: "rgba(99, 102, 241, 0.10)",
+                        fontSize: 11,
+                      }}
+                    >
+                      {`🖥️ 屏#${d.display_id}${d.is_main ? "(主)" : "(副)"} ${d.width_px}×${d.height_px} ${Math.round(
+                        (d.dpi_scale || 1) * 100,
+                      )}% ${d.aspect_label}${d.is_4k ? " · 4K" : ""} → 视觉 ${d.capture_w}×${d.capture_h}`}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {memorySnapshot?.display_changes && memorySnapshot.display_changes.length > 0 && (
+                <div className="sd-hint">
+                  近期显示器变化：{memorySnapshot.display_changes.slice(0, 4).join("；")}
+                </div>
+              )}
               {memorySnapshot &&
                 ((memorySnapshot.recent_added_apps?.length ?? 0) > 0 ||
                   (memorySnapshot.recent_removed_apps?.length ?? 0) > 0) && (
@@ -2154,8 +2247,19 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                   type="button"
                   className="sd-btn-ghost"
                   onClick={async () => {
+                    const displayInfo =
+                      memorySnapshot?.displays && memorySnapshot.displays.length > 0
+                        ? ` · 显示器=${memorySnapshot.displays.length}块[${memorySnapshot.displays
+                            .map(
+                              (d) =>
+                                `#${d.display_id}${d.is_main ? "主" : "副"}:${d.width_px}x${d.height_px}@${Math.round(
+                                  (d.dpi_scale || 1) * 100,
+                                )}%(${d.aspect_label}->${d.capture_w}x${d.capture_h})`,
+                            )
+                            .join(", ")}] · 目标屏=${preferences.target_display || "自动"}`
+                        : "";
                     const lines = [
-                      `VoxPilot v${runtime.appVersion} (${runtime.os}) · 模式=${preferences.mode} · 连接=${connection}`,
+                      `VoxPilot v${runtime.appVersion} (${runtime.os}) · 模式=${preferences.mode} · 连接=${connection}${displayInfo}`,
                       ...timeline.slice(-40).map((item) => {
                         const t = formatTimeShort(item.ts);
                         const lbl = KIND_LABELS[item.kind] ?? item.kind;

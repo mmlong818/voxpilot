@@ -148,7 +148,8 @@
         "smart_vad": {"type": "boolean"},
         "live_engine": {"enum": ["auto", "gpt-live-1.2", "gpt-realtime-2.1"]},
         "live_transport": {"enum": ["auto", "webrtc", "websocket"]},
-        "save_recordings": {"type": "boolean"}
+        "save_recordings": {"type": "boolean"},
+        "target_display": {"type": "integer", "minimum": 0, "maximum": 16}
       },
       "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },
@@ -169,7 +170,8 @@
         "smart_vad": {"type": "boolean"},
         "live_engine": {"enum": ["auto", "gpt-live-1.2", "gpt-realtime-2.1"]},
         "live_transport": {"enum": ["auto", "webrtc", "websocket"]},
-        "save_recordings": {"type": "boolean"}
+        "save_recordings": {"type": "boolean"},
+        "target_display": {"type": "integer", "minimum": 0, "maximum": 16}
       },
       "examples": [{"custom_instructions": "Use Chinese", "mouse_speed": "deliberate", "model_speed": "fastest", "keep_focus": "automatic"}]
     },
@@ -342,7 +344,8 @@
         "smart_vad": {"type": "boolean"},
         "live_engine": {"enum": ["auto", "gpt-live-1.2", "gpt-realtime-2.1"]},
         "live_transport": {"enum": ["auto", "webrtc", "websocket"]},
-        "save_recordings": {"type": "boolean"}
+        "save_recordings": {"type": "boolean"},
+        "target_display": {"type": "integer", "minimum": 0, "maximum": 16}
       },
       "examples": [{"mode": "dry-run", "custom_instructions": "", "mouse_speed": "balanced", "model_speed": "default", "keep_focus": "automatic", "confirmations": true}]
     },
@@ -402,9 +405,19 @@
       "type": "object", "required": ["apps_count", "drives", "folders_count", "learned_apps"], "additionalProperties": false,
       "properties": {
         "apps_count": {"type": "integer", "minimum": 0},
+        "bookmarks_count": {"type": "integer", "minimum": 0},
         "drives": {"type": "array", "items": {"type": "string"}},
         "folders_count": {"type": "integer", "minimum": 0},
+        "display_count": {"type": "integer", "minimum": 0},
+        "displays": {"type": "array", "items": {"type": "object"}},
+        "display_changes": {"type": "array", "items": {"type": "string"}},
         "refreshed_at": {"type": "number"},
+        "auto_refresh_hours": {"type": "number"},
+        "recent_added_apps": {"type": "array", "items": {"type": "string"}},
+        "recent_removed_apps": {"type": "array", "items": {"type": "string"}},
+        "changes_at": {"type": "number"},
+        "frequent_apps": {"type": "array", "items": {"type": "object"}},
+        "frequent_sites": {"type": "array", "items": {"type": "object"}},
         "learned_apps": {
           "type": "array",
           "items": {
@@ -564,6 +577,8 @@
         "line": {"type": "string"},
         "seq": {"type": "integer", "minimum": 0},
         "frame_seq": {"type": "integer", "minimum": 0},
+        "frame_w": {"type": "integer", "minimum": 1},
+        "frame_h": {"type": "integer", "minimum": 1},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "mouse_speed": {"enum": ["deliberate", "balanced", "fast"]},
         "target": {"type": "object", "required": ["x", "y"], "additionalProperties": false,

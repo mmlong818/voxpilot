@@ -2,6 +2,21 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.33] — 2026-12-29 (Precision Click Grounding, Simplified Chinese STT Lock, Reliable App Closing, 4K/Ultrawide Adaptive Scaling & Multi-Monitor Inventory)
+- **Precision Visual Grounding & Click Accuracy Fixes (`live/resolve.py`, `providers/openai_responses.py`, `brain/prompt.py`, `act/ax.py`, `server/session.py`, `server/dispatch.py`, `ui/src/App.tsx`, `ui/src/state/sessionReducer.ts`)**:
+  - Blocked offline `LocalDecider` from acting as `Resolver.chooser` and filtered full-window container roles (`AXDocument`, `AXPane`, `AXWindow`) so Electron/CEF apps like NetEase Cloud Music no longer hijack clicks to window center instead of calling the vision grounder.
+  - Enabled `"detail": "original"` on OpenAI `gpt-6* / gpt-5.4+` vision requests and upgraded `ProviderGrounder` to `reasoning_effort="low"` with explicit exact screenshot pixel constraints (forbidding `0-1000` normalization or physical monitor coordinate confusion).
+  - Added Chinese positional hints (`上面`/`底部`/`左侧`/`右侧`) and role-suffix stripping in `match_ax`, synced live `frame_w × frame_h` dynamically to the transparent `<OverlayCanvas>`, fixed desktop `auto` mode to prefer WebSocket Live with real host screen frames when no browser video track exists, and wired WebRTC DataChannel `find`/`act` tool calls through the shared `Resolver`.
+- **Simplified Chinese STT Locking (`live/openai.py`, `live/webrtc.py`, `audio/stt.py`)**:
+  - Locked Realtime WebSocket, WebRTC, and batch STT transcription to Simplified Chinese (`language: "zh"`) with desktop command vocabulary prompts, eliminating Traditional Chinese drift.
+- **Verified Windows App Closing (`act/win_apps.py`)**:
+  - Added post-`WM_CLOSE` visibility verification, `WM_SYSCOMMAND/SC_CLOSE` retry, and clean `taskkill` escalation for stubborn CEF/Electron apps (e.g., NetEase Cloud Music) plus `<24×24` ghost helper window filtering and `"网易云"` alias.
+- **Adaptive 4K / 21:9 & 32:9 Ultrawide / Portrait Capture Scaling (`capture/gate.py`, `capture/capturer.py`)**:
+  - Automatically classifies `16:9`, `16:10`, `3:2`, `4:3`, `21:9` ultrawide, `32:9` super-ultrawide, portrait, and 4K displays, keeping 1080p 1:1 native and scaling up to 2048px (4K), 2400px (21:9), and 2880px (32:9) within a ~2.65M pixel budget so vertical UI controls remain sharp.
+- **Multi-Monitor Auto-Follow, Mixed-DPI Cursor Snap & Display Topology Inventory (`capture/displays.py`, `capture/displays_win.py`, `act/win32.py`, `memory.py`, `ui/src/components/SkydiveSettings.tsx`, `protocol/freefall-protocol.v1.json`)**:
+  - Added automatic active-monitor following (foreground window → cursor → primary) with instant monitor switching before clicks/UIA scans, voice switching (`切到副屏` / `切回主屏` / `切到屏幕N` / `自动跟随屏幕`), Settings **「多屏操作视野」** selector, and Windows mixed-DPI cross-monitor `SetCursorPos` snap correction.
+  - Extended System 1 `EnvAtlas` (`env-atlas.json` v2) to inventory attached monitors (count, resolution, DPI%, aspect ratio, 4K/ultrawide flags, adaptive capture dimensions) and track monitor topology changes, displayed in Settings → 记忆系统 and included in copied diagnostic logs.
+
 ## [v0.3.32] — 2026-12-29 (Ultra-Minimal Single Mic Capsule, Tray Right-Click Settings, 30%–100% Text Box Opacity, Simplified Modes & Redesigned 3-Step Onboarding)
 - **Ultra-Minimal Skydive-Style Floating Microphone Button (`ui/src/components/SkydiveDock.tsx`, `ui/src/styles/app.css`, `desktop/src-tauri/src/lib.rs`, `desktop/src-tauri/tauri.conf.json`)**:
   - Removed the dock-snap toggle button, top text input bar, `?` guide button, and `⚙` settings button from the floating pill — idle state is now a **single compact floating microphone button** at the top of the screen, with dynamic compact window width/height shrinking (`minWidth: 96`, `minHeight: 56`) so it never blocks browser tabs or window titlebars.

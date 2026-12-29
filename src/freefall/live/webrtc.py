@@ -33,6 +33,12 @@ class WebRTCAnswer:
     fallback_reason: str = ""
 
 
+_ZH_TRANSCRIBE_PROMPT = (
+    "请使用简体中文准确转写电脑语音控制指令，保留英文软件名与阿拉伯数字，"
+    "例如：打开计算器、关闭网易云音乐、打开网龙99U、点击播放按钮、上一首、向下滚动。"
+)
+
+
 def _build_session_config(
     *,
     model: str,
@@ -57,13 +63,18 @@ def _build_session_config(
         "tool_choice": "auto",
         "audio": {
             "input": {
+                "transcription": {
+                    "model": "gpt-4o-mini-transcribe",
+                    "language": "zh",
+                    "prompt": _ZH_TRANSCRIBE_PROMPT,
+                },
                 "turn_detection": {
                     "type": "server_vad",
                     "silence_duration_ms": max(200, int(silence_ms)),
                     "prefix_padding_ms": 220,
                     "create_response": True,
                     "interrupt_response": True,
-                }
+                },
             },
             "output": {"voice": voice},
         },

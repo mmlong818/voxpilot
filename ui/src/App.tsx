@@ -138,6 +138,8 @@ const TransparentOverlayView: React.FC = () => {
   return (
     <OverlayCanvas
       fullscreen
+      viewWidth={payload.viewWidth ?? 1600}
+      viewHeight={payload.viewHeight ?? 900}
       inkShapes={payload.inkShapes}
       cursor={payload.cursor}
       mouseSpeed={payload.mouseSpeed}
@@ -170,6 +172,7 @@ export const App: React.FC = () => {
         live_engine: stored.liveEngine,
         live_transport: stored.liveTransport,
         save_recordings: stored.saveRecordings,
+        target_display: stored.targetDisplay,
       },
     };
   });
@@ -193,7 +196,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.32",
+    appVersion: "0.3.33",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -407,6 +410,8 @@ export const App: React.FC = () => {
       cursor: state.lastTarget,
       mouseSpeed: state.preferences.mouse_speed,
       reply: state.lastReply,
+      viewWidth: state.overlayFrameSize.width,
+      viewHeight: state.overlayFrameSize.height,
     };
     if (typeof BroadcastChannel !== "undefined") {
       const ch = new BroadcastChannel(OVERLAY_CHANNEL_NAME);
@@ -422,6 +427,8 @@ export const App: React.FC = () => {
     state.lastTarget,
     state.preferences.mouse_speed,
     state.lastReply,
+    state.overlayFrameSize.width,
+    state.overlayFrameSize.height,
   ]);
 
   useEffect(() => {
@@ -580,7 +587,8 @@ export const App: React.FC = () => {
         hasOpenAiKey &&
         state.connection === "connected" &&
         transportPref !== "websocket" &&
-        typeof RTCPeerConnection !== "undefined";
+        typeof RTCPeerConnection !== "undefined" &&
+        (transportPref === "webrtc" || Boolean(shareStream) || !runtime.supportsNativeBrain);
 
       if (canTryWebRTC) {
         const preferredWebRTC =
@@ -746,7 +754,7 @@ export const App: React.FC = () => {
         text: err instanceof Error ? `无法访问麦克风：${err.message}` : "无法访问麦克风",
       });
     }
-  }, [savedKeys, shareStream, state.connection]);
+  }, [runtime.supportsNativeBrain, savedKeys, shareStream, state.connection]);
 
   const handleToggleVoice = useCallback(() => {
     if (recording || state.liveOn || webrtcLiveOn) {
@@ -916,6 +924,7 @@ export const App: React.FC = () => {
         liveEngine: p.live_engine ?? "auto",
         liveTransport: p.live_transport ?? "auto",
         saveRecordings: p.save_recordings ?? true,
+        targetDisplay: p.target_display ?? 0,
       });
     },
     [handleBrainEvent, remoteToken],
@@ -989,6 +998,7 @@ export const App: React.FC = () => {
         liveEngine: p.live_engine ?? "auto",
         liveTransport: p.live_transport ?? "auto",
         saveRecordings: p.save_recordings ?? true,
+        targetDisplay: p.target_display ?? 0,
       });
     },
     [captureShield, dockPosition, replyOpacity, replySize, replyStyle],
@@ -1639,6 +1649,8 @@ export const App: React.FC = () => {
             )}
 
             <OverlayCanvas
+              viewWidth={state.overlayFrameSize.width}
+              viewHeight={state.overlayFrameSize.height}
               inkShapes={state.inkShapes}
               cursor={state.lastTarget}
               mouseSpeed={state.preferences.mouse_speed}

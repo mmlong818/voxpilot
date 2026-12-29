@@ -464,7 +464,6 @@ _ACTIONABLE_UIA_ROLES = frozenset({
     "SplitButton",
     "TabItem",
     "TreeItem",
-    "Document",
 })
 
 
@@ -708,9 +707,9 @@ def cursor_element_hint(display=None, frame_w: int = 0, frame_h: int = 0) -> dic
     if sys.platform != "win32":
         return None
     try:
-        from .win32 import cursor_pos
+        from ..capture.displays import cursor_position
 
-        gx, gy = cursor_pos()
+        gx, gy = cursor_position()
     except Exception:
         return None
     hint: dict = {"x": int(round(gx)), "y": int(round(gy))}

@@ -32,6 +32,8 @@ class DisplayGeometry:
     height_pt: float
     scale: float = 2.0  # backing pixels per point (Retina = 2)
     is_main: bool = True
+    dpi_scale: float = 1.0  # OS UI scaling factor (e.g. Windows 1.25 / 1.5 / 2.0)
+    device: str = ""  # OS display identifier (e.g. \\.\DISPLAY1)
 
 
 @dataclass

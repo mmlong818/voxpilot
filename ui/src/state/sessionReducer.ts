@@ -59,6 +59,7 @@ export interface SessionState {
   pendingConfirm: ConfirmRequestData | null;
   inkShapes: TimedInkShape[];
   lastTarget: { x: number; y: number } | null;
+  overlayFrameSize: { width: number; height: number };
 }
 
 export type SessionAction =
@@ -109,6 +110,7 @@ export function createInitialState(
       live_engine: "auto",
       live_transport: "auto",
       save_recordings: true,
+      target_display: 0,
     },
     timeline: initialTimeline.slice(-MAX_TIMELINE),
     tasks: [],
@@ -124,6 +126,7 @@ export function createInitialState(
     pendingConfirm: null,
     inkShapes: [],
     lastTarget: null,
+    overlayFrameSize: { width: 1600, height: 900 },
   };
 }
 
@@ -157,12 +160,25 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         preferences: { ...state.preferences, mode: action.mode },
       };
 
-    case "preferences":
+    case "preferences": {
+      const nextPrefs = { ...state.preferences, ...action.patch };
+      let overlayFrameSize = state.overlayFrameSize;
+      if (action.patch.target_display !== undefined && state.memorySnapshot?.displays?.length) {
+        const picked =
+          state.memorySnapshot.displays.find((d) => d.display_id === action.patch.target_display) ??
+          state.memorySnapshot.displays.find((d) => d.is_main) ??
+          state.memorySnapshot.displays[0];
+        if (picked && picked.capture_w > 0 && picked.capture_h > 0) {
+          overlayFrameSize = { width: picked.capture_w, height: picked.capture_h };
+        }
+      }
       return {
         ...state,
         mode: action.patch.mode ?? state.mode,
-        preferences: { ...state.preferences, ...action.patch },
+        preferences: nextPrefs,
+        overlayFrameSize,
       };
+    }
 
     case "set_reply":
       return { ...state, lastReply: action.text };
@@ -273,15 +289,29 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         case "computer.commands": {
           let timeline = state.timeline;
           let lastTarget = state.lastTarget;
+          let overlayFrameSize = state.overlayFrameSize;
           for (const cmd of ev.data.cmds) {
             if (cmd.target) {
               lastTarget = { x: cmd.target.x, y: cmd.target.y };
+            }
+            if (
+              typeof cmd.frame_w === "number" &&
+              cmd.frame_w > 0 &&
+              typeof cmd.frame_h === "number" &&
+              cmd.frame_h > 0
+            ) {
+              overlayFrameSize = { width: cmd.frame_w, height: cmd.frame_h };
             }
             const readyPart =
               typeof cmd.capture_to_ready_ms === "number"
                 ? `感知 ${cmd.capture_to_ready_ms >= 1000 ? `${(cmd.capture_to_ready_ms / 1000).toFixed(2)}s` : `${cmd.capture_to_ready_ms}ms`}`
                 : null;
-            const detail = [cmd.mode ? `mode=${cmd.mode}` : null, readyPart].filter(Boolean).join(" · ") || undefined;
+            const screenPart =
+              typeof cmd.frame_w === "number" && typeof cmd.frame_h === "number"
+                ? `${typeof cmd.target?.display === "number" ? `屏#${cmd.target.display} ` : ""}${cmd.frame_w}×${cmd.frame_h}`
+                : null;
+            const detail =
+              [cmd.mode ? `mode=${cmd.mode}` : null, screenPart, readyPart].filter(Boolean).join(" · ") || undefined;
             timeline = appendTimeline(timeline, {
               id: `${ev.id}_${cmd.cmd_id}`,
               ts: ev.ts,
@@ -291,7 +321,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
               detail,
             });
           }
-          return { ...state, timeline, lastTarget };
+          return { ...state, timeline, lastTarget, overlayFrameSize };
         }
 
         case "computer.command.results": {
@@ -393,6 +423,12 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
           if (ev.data.shape === "clear") {
             return { ...state, inkShapes: [], lastTarget: null };
           }
+          let overlayFrameSize = state.overlayFrameSize;
+          const fw = ev.data.params?.frame_w;
+          const fh = ev.data.params?.frame_h;
+          if (typeof fw === "number" && fw > 0 && typeof fh === "number" && fh > 0) {
+            overlayFrameSize = { width: fw, height: fh };
+          }
           const rawTtl = typeof ev.data.ttl_ms === "number" ? ev.data.ttl_ms : DEFAULT_INK_TTL_MS;
           const ttlMs = rawTtl > 0 ? Math.min(rawTtl, MAX_INK_TTL_MS) : DEFAULT_INK_TTL_MS;
           const timed: TimedInkShape = {
@@ -400,7 +436,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
             _id: ev.id,
             _expiresAt: Date.now() + ttlMs,
           };
-          return { ...state, inkShapes: [...state.inkShapes.slice(-15), timed] };
+          return { ...state, inkShapes: [...state.inkShapes.slice(-15), timed], overlayFrameSize };
         }
 
         case "live.state": {
@@ -459,11 +495,24 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
             lastRoutineTitle: typeof ev.data.last_title === "string" ? ev.data.last_title : "",
           };
 
-        case "memory.updated":
+        case "memory.updated": {
+          let overlayFrameSize = state.overlayFrameSize;
+          if (Array.isArray(ev.data.displays) && ev.data.displays.length > 0) {
+            const targetId = state.preferences.target_display ?? 0;
+            const picked =
+              (targetId > 0 ? ev.data.displays.find((d) => d.display_id === targetId) : undefined) ??
+              ev.data.displays.find((d) => d.is_main) ??
+              ev.data.displays[0];
+            if (picked && picked.capture_w > 0 && picked.capture_h > 0) {
+              overlayFrameSize = { width: picked.capture_w, height: picked.capture_h };
+            }
+          }
           return {
             ...state,
             memorySnapshot: ev.data,
+            overlayFrameSize,
           };
+        }
 
         case "demo.state":
           return {

@@ -31,6 +31,7 @@ export interface SessionPreferences {
   live_engine?: LiveEngine;
   live_transport?: LiveTransport;
   save_recordings?: boolean;
+  target_display?: number;
 }
 
 export type CaptureScope = "screen" | "app";
@@ -71,6 +72,7 @@ export interface SessionCreateData {
   live_engine?: LiveEngine;
   live_transport?: LiveTransport;
   save_recordings?: boolean;
+  target_display?: number;
 }
 
 export interface InputTextAppendData {
@@ -147,10 +149,16 @@ export interface WireCommand {
   line: string;
   seq?: number;
   frame_seq?: number;
+  frame_w?: number;
+  frame_h?: number;
   mode?: SessionMode;
   mouse_speed?: MouseSpeed;
   capture_to_ready_ms?: number | null;
-  target?: { x: number; y: number; display?: number };
+  target?: {
+    x: number;
+    y: number;
+    display?: number;
+  };
   element?: { table: string; n: number };
 }
 
@@ -268,11 +276,31 @@ export interface FrequentTargetItem {
   common_actions?: string[];
 }
 
+export interface DisplayInventoryItem {
+  display_id: number;
+  device?: string;
+  is_main: boolean;
+  x: number;
+  y: number;
+  width_px: number;
+  height_px: number;
+  dpi_scale: number;
+  aspect_label: string;
+  is_4k?: boolean;
+  is_ultrawide?: boolean;
+  is_portrait?: boolean;
+  capture_w: number;
+  capture_h: number;
+}
+
 export interface MemorySnapshot {
   apps_count: number;
   bookmarks_count?: number;
   drives: string[];
   folders_count: number;
+  display_count?: number;
+  displays?: DisplayInventoryItem[];
+  display_changes?: string[];
   refreshed_at?: number;
   auto_refresh_hours?: number;
   recent_added_apps?: string[];

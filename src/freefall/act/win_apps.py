@@ -133,6 +133,8 @@ def list_windows_top_windows() -> list[RunningWindow]:
         user32.IsWindowVisible.restype = wintypes.BOOL
         user32.IsIconic.argtypes = [wintypes.HWND]
         user32.IsIconic.restype = wintypes.BOOL
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
         user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
         user32.GetWindowTextLengthW.restype = ctypes.c_int
         user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -175,6 +177,12 @@ def list_windows_top_windows() -> list[RunningWindow]:
             try:
                 if not user32.IsWindowVisible(hwnd):
                     return True
+                iconic = bool(user32.IsIconic(hwnd))
+                if not iconic:
+                    rc = wintypes.RECT()
+                    if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                        if (int(rc.right) - int(rc.left)) < 24 or (int(rc.bottom) - int(rc.top)) < 24:
+                            return True
                 n = int(user32.GetWindowTextLengthW(hwnd))
                 if n <= 0:
                     return True
@@ -200,7 +208,7 @@ def list_windows_top_windows() -> list[RunningWindow]:
                         exe_name=exe,
                         title=title[:160],
                         visible=True,
-                        iconic=bool(user32.IsIconic(hwnd)),
+                        iconic=iconic,
                     )
                 )
             except Exception:
@@ -248,6 +256,10 @@ def list_windows_processes() -> list[RunningProcess]:
         return []
 
 
+WM_SYSCOMMAND = 0x0112
+SC_CLOSE = 0xF060
+
+
 def _post_wm_close_win32(hwnd: int) -> bool:
     if sys.platform != "win32" or not hwnd:
         return False
@@ -256,6 +268,32 @@ def _post_wm_close_win32(hwnd: int) -> bool:
         user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.PostMessageW.restype = wintypes.BOOL
         return bool(user32.PostMessageW(hwnd, WM_CLOSE, 0, 0))
+    except Exception:
+        return False
+
+
+def _post_sc_close_win32(hwnd: int) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW.restype = wintypes.BOOL
+        return bool(user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0))
+    except Exception:
+        return False
+
+
+def _is_window_visible_win32(hwnd: int) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsWindow.argtypes = [wintypes.HWND]
+        user32.IsWindow.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        return bool(user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd))
     except Exception:
         return False
 
@@ -336,6 +374,7 @@ def _extract_candidate_stems_and_names(
         "99u": ("99u", "nd99u", "99uclient"),
         "99游": ("99u", "nd99u", "99uclient"),
         "网易云音乐": ("cloudmusic",),
+        "网易云": ("cloudmusic",),
         "qq音乐": ("qqmusic",),
         "记事本": ("notepad",),
         "计算器": ("calculatorapp", "calculator", "calc"),
@@ -479,6 +518,8 @@ def close_windows_target(
     window_lister: Callable[[], list[RunningWindow]] | None = None,
     process_lister: Callable[[], list[RunningProcess]] | None = None,
     wm_closer: Callable[[int], bool] | None = None,
+    sc_closer: Callable[[int], bool] | None = None,
+    window_alive_checker: Callable[[int], bool] | None = None,
     tab_closer: Callable[[], bool] | None = None,
     process_killer: Callable[[str, bool], bool] | None = None,
     fg_provider: Callable[[], dict[str, Any] | None] | None = None,
@@ -493,6 +534,8 @@ def close_windows_target(
 
     _close_tab = tab_closer or _send_ctrl_w_to_underlying_win32
     _post_close = wm_closer or _post_wm_close_win32
+    _post_sc_close = sc_closer or _post_sc_close_win32
+    _is_alive = window_alive_checker or _is_window_visible_win32
     _list_wins = window_lister or list_windows_top_windows
     _list_procs = process_lister or list_windows_processes
     _kill_img = process_killer or (lambda exe, f: _taskkill_image_win32(exe, force=f))
@@ -556,13 +599,35 @@ def close_windows_target(
             return None, f"已彻底退出「{display}」（含后台/右下角托盘驻留）"
         return f"close_failed: 无法退出「{display}」（可能需要管理员权限）", ""
 
-    # Case B: Normal named close ("关闭微信" / "退出网龙99游"):
-    # - If visible expanded window exists -> close the window immediately via WM_CLOSE.
+    # Case B: Normal named close ("关闭微信" / "关闭网易云音乐" / "退出网龙99游"):
+    # - If visible expanded window exists -> send WM_CLOSE, verify it actually closed;
+    #   if stubborn CEF/Electron apps (e.g. NetEase Cloud Music) ignore WM_CLOSE, retry
+    #   WM_SYSCOMMAND/SC_CLOSE and escalate cleanly to taskkill so we never falsely report closed!
     # - If NO visible window exists (already minimized to bottom-right tray/background!) -> quit the tray process!
     if matched_wins:
         for w in matched_wins:
             _post_close(w.hwnd)
-        return None, f"已关闭「{display}」窗口"
+        if grace_s > 0:
+            time.sleep(grace_s)
+        still_open = [w for w in matched_wins if _is_alive(w.hwnd)]
+        if not still_open:
+            return None, f"已关闭「{display}」窗口"
+        # Retry with SC_CLOSE (mimics clicking the window's native 'X' button)
+        for w in still_open:
+            _post_sc_close(w.hwnd)
+        if grace_s > 0:
+            time.sleep(min(grace_s, 0.2))
+        still_open = [w for w in still_open if _is_alive(w.hwnd)]
+        if not still_open:
+            return None, f"已关闭「{display}」窗口"
+        # Stubborn app still visible after WM_CLOSE + SC_CLOSE: cleanly terminate its process tree.
+        killed_any = False
+        for exe in matched_exes:
+            if _kill_img(exe, False) or _kill_img(exe, True):
+                killed_any = True
+        if killed_any:
+            return None, f"已关闭「{display}」（窗口未响应常规关闭，已安全结束进程）"
+        return f"close_failed: 「{display}」窗口未响应关闭指令（可能需要管理员权限）", ""
 
     killed_any = False
     for exe in matched_exes:

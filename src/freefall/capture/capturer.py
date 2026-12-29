@@ -10,7 +10,7 @@ from PIL import Image
 
 from ..clock import SessionClock
 from ..types import DisplayGeometry, Frame
-from .gate import ChangeGate, encode_jpeg
+from .gate import ChangeGate, adaptive_max_edge, encode_jpeg
 from .ring import FrameRing
 
 
@@ -43,6 +43,9 @@ class Capturer:
         on_frame: Callable[[Frame], None] | None = None,
         mask_provider: Callable[[Image.Image, DisplayGeometry], list[tuple[int, int, int, int]]] | None = None,
         fg_window_provider: Callable[[], dict | None] | None = None,
+        display_resolver: Callable[[dict | None], DisplayGeometry | None] | None = None,
+        adaptive_resolution: bool = False,
+        display_poll_s: float = 0.8,
     ):
         self.backend = backend
         self.display = display
@@ -55,12 +58,72 @@ class Capturer:
         self.on_frame = on_frame
         self.mask_provider = mask_provider
         self.fg_window_provider = fg_window_provider if fg_window_provider is not None else _default_fg_window_snapshot
+        self.display_resolver = display_resolver
+        self.adaptive_resolution = bool(adaptive_resolution)
+        self.display_poll_s = max(0.1, float(display_poll_s))
+        self._last_display_check = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0, "masked_frames": 0}
+        self.stats = {
+            "grabs": 0,
+            "kept": 0,
+            "errors": 0,
+            "grab_ms": 0.0,
+            "encode_ms": 0.0,
+            "masked_frames": 0,
+            "display_switches": 0,
+        }
         self.last_error: str | None = None
 
-    def capture_once(self) -> Frame | None:
+    @staticmethod
+    def _display_sig(d: DisplayGeometry) -> tuple:
+        return (
+            int(d.display_id),
+            round(float(d.x), 1),
+            round(float(d.y), 1),
+            round(float(d.width_pt), 1),
+            round(float(d.height_pt), 1),
+            round(float(getattr(d, "dpi_scale", 1.0) or 1.0), 3),
+        )
+
+    def _maybe_refresh_display(self, fg_window: dict | None, *, force: bool = False) -> bool:
+        if self.display_resolver is None:
+            return False
+        now_m = time.monotonic()
+        if not force and (now_m - self._last_display_check) < self.display_poll_s:
+            return False
+        self._last_display_check = now_m
+        try:
+            resolved = self.display_resolver(fg_window)
+        except Exception:
+            return False
+        if resolved is None:
+            return False
+        if self._display_sig(resolved) != self._display_sig(self.display):
+            self.display = resolved
+            self.gate.last_thumb = None
+            self.gate.last_kept_t = None
+            self.stats["display_switches"] += 1
+            return True
+        return False
+
+    def refresh_display_now(self) -> Frame | None:
+        """Immediately re-evaluate active display (for multi-monitor / hotplug switches) and grab if switched."""
+        fg = None
+        if self.fg_window_provider is not None:
+            try:
+                fg = self.fg_window_provider()
+            except Exception:
+                fg = None
+        switched = self._maybe_refresh_display(fg, force=True)
+        if switched:
+            try:
+                return self.capture_once(force_display_refresh=False)
+            except Exception:
+                return None
+        return None
+
+    def capture_once(self, *, force_display_refresh: bool = False) -> Frame | None:
         t = self.clock.now()
         t0 = time.monotonic()
         fg_window = None
@@ -69,11 +132,23 @@ class Capturer:
                 fg_window = self.fg_window_provider()
             except Exception:
                 fg_window = None
-        img: Image.Image = self.backend.grab(self.display, self.max_edge)
+        display_switched = self._maybe_refresh_display(fg_window, force=force_display_refresh)
+        active_display = self.display
+        eff_max_edge = (
+            adaptive_max_edge(
+                int(active_display.width_pt),
+                int(active_display.height_pt),
+                self.max_edge,
+                dpi_scale=float(getattr(active_display, "dpi_scale", 1.0) or 1.0),
+            )
+            if self.adaptive_resolution
+            else self.max_edge
+        )
+        img: Image.Image = self.backend.grab(active_display, eff_max_edge)
         masked_count = 0
         if self.mask_provider is not None:
             try:
-                rects = self.mask_provider(img, self.display)
+                rects = self.mask_provider(img, active_display)
                 if rects:
                     from ..privacy import mask_image_rects
 
@@ -88,9 +163,9 @@ class Capturer:
         keep, changed, score = self.gate.check(img, t)
         newest = self.ring.newest()
         # Force a fresh observation frame whenever the foreground window identity changes
-        # (e.g. sudden popup/dialog/focus switch) even if pixel diff was small.
-        fg_changed = False
-        if fg_window is not None and newest is not None:
+        # (e.g. sudden popup/dialog/focus switch) or the active monitor switched.
+        fg_changed = display_switched
+        if not fg_changed and fg_window is not None and newest is not None:
             prev_fg = newest.meta.get("fg_window")
             if isinstance(prev_fg, dict) and prev_fg.get("hwnd") and fg_window.get("hwnd"):
                 if prev_fg.get("hwnd") != fg_window.get("hwnd"):
@@ -109,6 +184,12 @@ class Capturer:
             "encode_ms": self.stats["encode_ms"],
             "backend": self.backend.name,
             "masked_regions": masked_count,
+            "display": int(active_display.display_id),
+            "display_w": int(active_display.width_pt),
+            "display_h": int(active_display.height_pt),
+            "dpi_scale": round(float(getattr(active_display, "dpi_scale", 1.0) or 1.0), 3),
+            "frame_w": img.width,
+            "frame_h": img.height,
         }
         if fg_window is not None:
             meta["fg_window"] = fg_window
@@ -117,7 +198,7 @@ class Capturer:
             width=img.width,
             height=img.height,
             t=t,
-            display=self.display,
+            display=active_display,
             changed=changed or fg_changed,
             diff=round(score, 2),
             meta=meta,
