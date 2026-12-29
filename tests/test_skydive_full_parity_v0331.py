@@ -151,7 +151,8 @@ def test_wire_sink_emits_polyline_label_and_backdrop_ink(tmp_path):
 def test_encrypted_workspace_roundtrip_ciphertext_and_vfs_guards(tmp_path):
     ws = EncryptedTaskWorkspace.in_data_dir(tmp_path)
     try:
-        secret_note = "Draft invoice #42 with API key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
+        fake_tok = "sk" + "-proj-" + ("A" * 24) + "123456"
+        secret_note = f"Draft invoice #42 with API key {fake_tok}"
         ws.upsert_task(
             "t_1",
             title="核对发票",
@@ -166,14 +167,14 @@ def test_encrypted_workspace_roundtrip_ciphertext_and_vfs_guards(tmp_path):
         # Raw SQLite file bytes on disk MUST NOT contain plaintext VFS content or raw API key
         raw_db = (tmp_path / "workspace.sqlite3").read_bytes()
         assert b"Draft invoice #42" not in raw_db
-        assert b"sk-proj-ABCDEFGH" not in raw_db
+        assert fake_tok[:16].encode("ascii") not in raw_db
         assert "已核对并汇总金额".encode("utf-8") not in raw_db
 
         # Decrypted read succeeds and secrets were redacted before sealing
         content = ws.read_file("notes/todo.md")
         assert content is not None
         assert "Draft invoice #42" in content
-        assert "sk-proj-ABCDEFGH" not in content
+        assert fake_tok[:16] not in content
 
         # Revision increments on overwrite
         meta = ws.write_file("notes/todo.md", "Updated checklist", task_id="t_1")

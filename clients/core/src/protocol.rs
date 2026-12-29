@@ -25,8 +25,28 @@ pub mod ev {
     pub const FRAME_META: &str = "media.frame.meta";
     pub const LIVE_START: &str = "live.start";
     pub const LIVE_STOP: &str = "live.stop";
+    pub const LIVE_WEBRTC_OFFER: &str = "live.webrtc.offer";
+    pub const LIVE_TOOL_CALL: &str = "live.tool.call";
     pub const AX_RESULT: &str = "ax.result";
     pub const AX_ELEMENTS: &str = "ax.elements";
+    pub const ROUTINE_LIST: &str = "routine.list";
+    pub const ROUTINE_SAVE: &str = "routine.save";
+    pub const ROUTINE_DELETE: &str = "routine.delete";
+    pub const MEMORY_GET: &str = "memory.get";
+    pub const MEMORY_REFRESH: &str = "memory.refresh";
+    pub const MEMORY_FORGET: &str = "memory.forget";
+    pub const DEMO_START: &str = "demo.start";
+    pub const DEMO_STOP: &str = "demo.stop";
+    pub const DEMO_CANCEL: &str = "demo.cancel";
+    pub const SCHEDULE_LIST: &str = "schedule.list";
+    pub const SCHEDULE_SAVE: &str = "schedule.save";
+    pub const SCHEDULE_TOGGLE: &str = "schedule.toggle";
+    pub const SCHEDULE_DELETE: &str = "schedule.delete";
+    pub const SCHEDULE_RUN_NOW: &str = "schedule.run_now";
+    pub const WORKSPACE_GET: &str = "workspace.get";
+    pub const WORKSPACE_FILE_WRITE: &str = "workspace.file.write";
+    pub const WORKSPACE_FILE_DELETE: &str = "workspace.file.delete";
+    pub const RECORDING_DELETE: &str = "recording.delete";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
     pub const SESSION_PREFERENCES_UPDATED: &str = "session.preferences.updated";
@@ -44,18 +64,32 @@ pub mod ev {
     pub const LIVE_STATE: &str = "live.state";
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
+    pub const LIVE_WEBRTC_ANSWER: &str = "live.webrtc.answer";
+    pub const LIVE_TOOL_RESULT: &str = "live.tool.result";
     pub const AX_QUERY: &str = "ax.query";
+    pub const ROUTINES_UPDATED: &str = "routines.updated";
+    pub const MEMORY_UPDATED: &str = "memory.updated";
+    pub const DEMO_STATE: &str = "demo.state";
+    pub const TASK_PROGRESS: &str = "task.progress";
+    pub const SCHEDULES_UPDATED: &str = "schedules.updated";
+    pub const WORKSPACE_UPDATED: &str = "workspace.updated";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 17] = [
+pub const CLIENT_TO_BRAIN: [&str; 37] = [
     ev::SESSION_CREATE, ev::SESSION_PREFERENCES, ev::SESSION_RESET_MEMORY, ev::INPUT_TEXT_APPEND, ev::INPUT_AUDIO_END,
     ev::COMMAND_RESULTS, ev::INPUT_NACK, ev::TASK_ACTIVATE, ev::TASK_DISMISS, ev::TASK_FINISH, ev::CONFIRM_REPLY,
-    ev::CLIENT_STATE, ev::FRAME_META, ev::LIVE_START, ev::LIVE_STOP, ev::AX_RESULT, ev::AX_ELEMENTS,
+    ev::CLIENT_STATE, ev::FRAME_META, ev::LIVE_START, ev::LIVE_STOP, ev::LIVE_WEBRTC_OFFER, ev::LIVE_TOOL_CALL,
+    ev::AX_RESULT, ev::AX_ELEMENTS, ev::ROUTINE_LIST, ev::ROUTINE_SAVE, ev::ROUTINE_DELETE, ev::MEMORY_GET,
+    ev::MEMORY_REFRESH, ev::MEMORY_FORGET, ev::DEMO_START, ev::DEMO_STOP, ev::DEMO_CANCEL, ev::SCHEDULE_LIST,
+    ev::SCHEDULE_SAVE, ev::SCHEDULE_TOGGLE, ev::SCHEDULE_DELETE, ev::SCHEDULE_RUN_NOW, ev::WORKSPACE_GET,
+    ev::WORKSPACE_FILE_WRITE, ev::WORKSPACE_FILE_DELETE, ev::RECORDING_DELETE,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 17] = [
+pub const BRAIN_TO_CLIENT: [&str; 25] = [
     ev::SESSION_CREATED, ev::SESSION_PREFERENCES_UPDATED, ev::SESSION_MEMORY_RESET, ev::LABEL_UPDATED, ev::COMMANDS,
     ev::SAFETY_STARTED, ev::SAFETY_FINISHED, ev::CONFIRM_REQUEST, ev::INK_DRAW, ev::SAY, ev::TASK_UPDATED,
-    ev::CLOCK_REPORT, ev::ERROR, ev::LIVE_STATE, ev::LIVE_TRANSCRIPT, ev::LIVE_ACTIVITY, ev::AX_QUERY,
+    ev::CLOCK_REPORT, ev::ERROR, ev::LIVE_STATE, ev::LIVE_TRANSCRIPT, ev::LIVE_ACTIVITY, ev::LIVE_WEBRTC_ANSWER,
+    ev::LIVE_TOOL_RESULT, ev::AX_QUERY, ev::ROUTINES_UPDATED, ev::MEMORY_UPDATED, ev::DEMO_STATE,
+    ev::TASK_PROGRESS, ev::SCHEDULES_UPDATED, ev::WORKSPACE_UPDATED,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
