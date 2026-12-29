@@ -54,6 +54,104 @@ pub fn dock_window_position(
     (x.round(), (monitor_y + DOCK_TOP_MARGIN).round())
 }
 
+#[cfg(target_os = "windows")]
+pub fn is_process_elevated() -> bool {
+    use std::ffi::c_void;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION: u32 = 20;
+
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: *mut c_void,
+            desired_access: u32,
+            token_handle: *mut *mut c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token_handle: *mut c_void,
+            token_information_class: u32,
+            token_information: *mut c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    unsafe {
+        let mut token: *mut c_void = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+            return false;
+        }
+        let mut elev = TokenElevation {
+            token_is_elevated: 0,
+        };
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_ELEVATION,
+            &mut elev as *mut _ as *mut c_void,
+            std::mem::size_of::<TokenElevation>() as u32,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        ok != 0 && elev.token_is_elevated != 0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_process_elevated() -> bool {
+    false
+}
+
+/// Validate that a local path opened from the UI points strictly inside VoxPilot's Recordings
+/// folder (or is a safe `.html`/`.mp4` replay file inside it), never arbitrary executables.
+pub fn validate_safe_open_path(raw: &str, allowed_roots: &[std::path::PathBuf]) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("路径为空或包含非法字符".into());
+    }
+    if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err("拒绝包含上级目录跳转的路径".into());
+    }
+    let candidate = std::path::PathBuf::from(trimmed);
+    for comp in candidate.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err("拒绝包含上级目录跳转的路径".into());
+        }
+    }
+    if let Some(ext) = candidate.extension().and_then(|e| e.to_str()) {
+        let low = ext.to_ascii_lowercase();
+        if !matches!(low.as_str(), "html" | "htm" | "mp4" | "webm" | "txt" | "md" | "json") {
+            return Err(format!("不支持直接打开 .{low} 类型文件"));
+        }
+    }
+    let norm = |p: &std::path::Path| -> String {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let cand_norm = norm(&candidate);
+    let inside = allowed_roots.iter().any(|root| {
+        let r = norm(root);
+        !r.is_empty() && (cand_norm == r || cand_norm.starts_with(&format!("{r}\\")))
+    });
+    if !inside {
+        return Err("仅允许打开 VoxPilot 录像与工作区目录内的文件".into());
+    }
+    Ok(candidate)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeInfo {
@@ -65,6 +163,7 @@ pub struct RuntimeInfo {
     pub supports_credential_vault: bool,
     pub supports_compact_window: bool,
     pub supports_overlay_window: bool,
+    pub is_elevated: bool,
 }
 
 impl RuntimeInfo {
@@ -78,6 +177,7 @@ impl RuntimeInfo {
             supports_credential_vault: true,
             supports_compact_window: true,
             supports_overlay_window: true,
+            is_elevated: is_process_elevated(),
         }
     }
 }
@@ -405,5 +505,18 @@ mod tests {
         assert!(args.iter().any(|a| a.starts_with("--user-data-dir=")));
         assert!(args.iter().any(|a| a == "--no-first-run"));
         assert!(args.iter().any(|a| a == "https://example.com"));
+    }
+
+    #[test]
+    fn safe_open_path_guards_roots_and_extensions() {
+        let root = std::path::PathBuf::from(r"C:\Users\Me\Documents\VoxPilot");
+        let roots = vec![root];
+        assert!(validate_safe_open_path(r"C:\Users\Me\Documents\VoxPilot\Recordings", &roots).is_ok());
+        assert!(validate_safe_open_path(r"C:\Users\Me\Documents\VoxPilot\Recordings\demo.html", &roots).is_ok());
+        assert!(validate_safe_open_path(r"C:\Users\Me\Documents\VoxPilot\Recordings\demo.mp4", &roots).is_ok());
+        // Reject executables, traversal, and paths outside allowed roots.
+        assert!(validate_safe_open_path(r"C:\Users\Me\Documents\VoxPilot\Recordings\bad.exe", &roots).is_err());
+        assert!(validate_safe_open_path(r"C:\Users\Me\Documents\VoxPilot\..\secret.txt", &roots).is_err());
+        assert!(validate_safe_open_path(r"C:\Windows\System32\cmd.exe", &roots).is_err());
     }
 }

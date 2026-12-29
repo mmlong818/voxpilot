@@ -32,6 +32,7 @@ MOUSE_SPEEDS = {"deliberate", "balanced", "fast"}
 MODEL_SPEEDS = {"default", "fastest"}
 KEEP_FOCUS_MODES = {"automatic", "always", "never"}
 LIVE_ENGINES = {"auto", "gpt-live-1.2", "gpt-realtime-2.1"}
+LIVE_TRANSPORTS = {"auto", "webrtc", "websocket"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 
 
@@ -104,6 +105,10 @@ class Session:
         self.privacy_masked_apps = ""
         self.smart_vad = True
         self.live_engine = "auto"
+        self.live_transport = "auto"
+        self.save_recordings = True
+        self._workspace = None
+        self._active_task_recorder = None
         self.last_task_steps: tuple[str, list[str]] | None = None
         self.last_error = None
         self.capabilities = set()
@@ -260,6 +265,15 @@ class Session:
             if val not in LIVE_ENGINES:
                 raise ValueError("invalid live_engine")
             self.live_engine = val
+        if "live_transport" in data:
+            val = data["live_transport"]
+            if val not in LIVE_TRANSPORTS:
+                raise ValueError("invalid live_transport")
+            self.live_transport = val
+        if "save_recordings" in data:
+            if not isinstance(data["save_recordings"], bool):
+                raise ValueError("invalid save_recordings")
+            self.save_recordings = data["save_recordings"]
         if "mode" in data:
             next_mode = data["mode"]
             if next_mode != self.mode:
@@ -280,6 +294,8 @@ class Session:
             "privacy_masked_apps": self.privacy_masked_apps,
             "smart_vad": self.smart_vad,
             "live_engine": self.live_engine,
+            "live_transport": self.live_transport,
+            "save_recordings": self.save_recordings,
         }
 
     async def reset_memory(self):
@@ -337,6 +353,8 @@ class Session:
                 "privacy_masked_apps",
                 "smart_vad",
                 "live_engine",
+                "live_transport",
+                "save_recordings",
             )
         })
         self._loop = asyncio.get_running_loop()
@@ -913,8 +931,142 @@ class Session:
                 if job is None:
                     raise ValueError("未找到该定时任务")
                 await self._run_scheduled_job(job, manual=True)
+            case "workspace.get":
+                await self.publish_workspace()
+            case "workspace.file.write":
+                ws_store = self._workspace_store()
+                ws_store.write_file(
+                    str(d.get("path") or ""),
+                    str(d.get("content") or ""),
+                    task_id=str(d.get("task_id") or "global"),
+                )
+                await self.publish_workspace()
+            case "workspace.file.delete":
+                self._workspace_store().delete_file(str(d.get("path") or ""))
+                await self.publish_workspace()
+            case "recording.delete":
+                self._workspace_store().delete_recording(str(d.get("id") or ""), remove_files=True)
+                await self.publish_workspace()
+            case "live.webrtc.offer":
+                await self.handle_webrtc_offer(d)
+            case "live.tool.call":
+                await self.handle_live_tool_call(d)
             case _:
                 raise ValueError("unknown event")
+
+    def _workspace_store(self):
+        if self._workspace is None:
+            from ..workspace import EncryptedTaskWorkspace
+
+            self._workspace = EncryptedTaskWorkspace.in_data_dir(self.cfg.data_dir)
+        return self._workspace
+
+    async def publish_workspace(self):
+        from ..session_recorder import default_recordings_dir
+
+        snap = self._workspace_store().snapshot()
+        snap["recordings_dir"] = str(default_recordings_dir())
+        await self.emit("workspace.updated", **snap)
+
+    async def handle_webrtc_offer(self, data: dict) -> None:
+        from ..live.agent import LIVE_PROMPT
+        from ..live.webrtc import exchange_webrtc_sdp
+        from ..redact import redact
+
+        offer_id = str(data.get("offer_id") or "").strip()
+        sdp = str(data.get("sdp") or "")
+        provider = data.get("provider")
+        if not offer_id or not sdp:
+            raise ValueError("missing offer_id or sdp")
+        instructions = LIVE_PROMPT
+        if self.custom_instructions:
+            instructions += "\n\nUser standing preferences: " + self.custom_instructions
+        if self.host_exec:
+            try:
+                from ..app_catalog import get_app_catalog
+
+                cat = get_app_catalog(self.cfg.data_dir).prompt_summary()
+                if cat:
+                    instructions += "\n\n" + cat
+            except Exception:
+                pass
+            self_hint = self._self_window_exclusion_hint(self.ring.newest())
+            if self_hint:
+                instructions += "\n\n" + self_hint
+        chosen = self._pick_live_provider(provider)
+        try:
+            ans = await exchange_webrtc_sdp(
+                sdp_offer=sdp,
+                cfg=self.cfg,
+                model_spec=chosen,
+                instructions=instructions,
+                silence_ms=self.cfg.live_silence_ms,
+            )
+            await self.emit(
+                "live.webrtc.answer",
+                offer_id=offer_id,
+                ok=True,
+                sdp=ans.sdp,
+                model=ans.model,
+                fallback_reason=ans.fallback_reason,
+            )
+        except Exception as exc:
+            await self.emit(
+                "live.webrtc.answer",
+                offer_id=offer_id,
+                ok=False,
+                error=redact(str(exc))[:220],
+            )
+
+    async def handle_live_tool_call(self, data: dict) -> None:
+        """Execute a Live tool call bridged from WebRTC DataChannel through our SafetyGate + Resolver."""
+        call_id = str(data.get("call_id") or "").strip()
+        name = str(data.get("name") or "").strip()
+        args = data.get("args") if isinstance(data.get("args"), dict) else {}
+        if not call_id or not name:
+            raise ValueError("missing call_id or name")
+        try:
+            if name == "say":
+                text = str(args.get("text") or "").strip()
+                if text:
+                    await self.emit("say", text=text[:400])
+                result: dict = {"ok": True}
+            elif name == "act":
+                lines = [str(x) for x in (args.get("lines") or []) if isinstance(x, str)]
+                out = await self.live_act(lines[:12])
+                result = {"ok": True, "results": out}
+            elif name == "task":
+                op = str(args.get("op") or "status").lower()
+                text = str(args.get("text") or "").strip()
+                if op == "stop":
+                    await self.stop()
+                    result = {"ok": True, "stopped": True}
+                elif op == "delegate" and text:
+                    desc = await self.start(text)
+                    result = {"ok": True, "task": desc}
+                elif op == "add" and text:
+                    t = self.tasks.add(text)
+                    await self.publish_tasks()
+                    result = {"ok": True, "task_id": t.id}
+                else:
+                    result = {"ok": True, "tasks": [self.describe(t) for t in self.tasks.list()]}
+            elif name == "check":
+                q = str(args.get("question") or "").strip()
+                frame = self.ring.newest()
+                if not q or frame is None:
+                    result = {"ok": False, "error": "missing question or screen frame"}
+                else:
+                    decider = get_decider(self.cfg.decider, self.cfg)
+                    ans = await decider.decide([Question("check", q, "yes_no")], images=[frame])
+                    p = ans[0].probability if ans else None
+                    result = {"ok": True, "yes": bool(p is not None and p >= 0.5), "probability": p}
+            else:
+                result = {"ok": False, "error": f"unsupported tool {name!r}"}
+        except Exception as exc:
+            from ..redact import redact
+
+            result = {"ok": False, "error": redact(str(exc))[:200]}
+        await self.emit("live.tool.result", call_id=call_id, result=result)
 
     def _current_app_name(self) -> str:
         active = self.target_app or self.allowed_app or self.state.get("frontmost_app") or ""
@@ -1512,6 +1664,31 @@ class Session:
             pass
 
     async def plan(self, b, t):
+        task_rec = None
+        if self.host_exec and self.save_recordings and not getattr(b.cfg, "dry_run", False):
+            try:
+                from ..session_recorder import TaskSessionRecorder
+
+                task_rec = TaskSessionRecorder(task_id=f"{self.id}_t{t.id}", title=t.title)
+                self._active_task_recorder = task_rec
+                first_f = self.ring.newest()
+                if first_f is not None:
+                    task_rec.capture_frame(first_f, caption=f"开始任务：{t.title}")
+                orig_before = b.before_turn
+
+                def _rec_before_turn(frame):
+                    if orig_before is not None:
+                        orig_before(frame)
+                    if task_rec is not None:
+                        last_step = b.confirmed[-1] if b.confirmed else f"第 {max(1, b._current_turn)} 轮规划"
+                        task_rec.capture_frame(frame, caption=last_step)
+
+                b.before_turn = _rec_before_turn
+            except Exception:
+                task_rec = None
+        final_status = "error"
+        final_summary = ""
+        final_evidence = ""
         try:
             await self.publish_tasks()
             await self.label("Thinking")
@@ -1527,13 +1704,16 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
                 result = await b.run(t.title)
+            final_status = result.status
+            final_summary = result.summary or result.status
+            final_evidence = getattr(result, "evidence_receipt", "") or ""
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
             note_text = result.summary or result.status
-            if getattr(result, "evidence_receipt", ""):
-                note_text = f"{note_text} | {result.evidence_receipt}" if note_text else result.evidence_receipt
+            if final_evidence:
+                note_text = f"{note_text} | {final_evidence}" if note_text else final_evidence
             self.tasks.note(note_text, t.id)
             if result.status == "done" and not b.cfg.guide:
                 from ..routines import extract_replayable_steps
@@ -1543,12 +1723,12 @@ class Session:
                     self.last_task_steps = (t.title[:80], steps)
                     await self.publish_routines()
                 await self._record_attempt_memory(b, t.title, "success")
-                if self.host_exec and not b.said and getattr(result, "evidence_receipt", ""):
+                if self.host_exec and not b.said and final_evidence:
                     summary_line = (result.summary or "").strip()
                     if summary_line and not summary_line.lower().startswith(("done", "verified complete")):
-                        await self.emit("say", text=f"✓ {summary_line}（{result.evidence_receipt}）")
+                        await self.emit("say", text=f"✓ {summary_line}（{final_evidence}）")
                     else:
-                        await self.emit("say", text=f"✓ 已完成（{result.evidence_receipt}）")
+                        await self.emit("say", text=f"✓ 已完成（{final_evidence}）")
             if result.status != "done":
                 from ..redact import redact
 
@@ -1566,6 +1746,8 @@ class Session:
                         msg = "Task ended without verification"
                     await self.emit("error", code=result.status, message=msg)
         except TimeoutError:
+            final_status = "timeout"
+            final_summary = "Task exceeded its time limit"
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
@@ -1574,12 +1756,52 @@ class Session:
         except Exception as exc:
             from ..redact import redact
 
+            final_status = "error"
             self.stopped.add(t.id)
             detail = redact(str(exc)).strip()[:180]
+            final_summary = detail
             await self._record_attempt_memory(b, t.title, "failed", error_note=detail)
             msg = f"执行失败：{detail}" if (self.host_exec and detail) else "Task failed"
             self.tasks.note(msg, t.id)
             await self.emit("error", code="task", message=msg)
+        if self.host_exec:
+            try:
+                ws_store = self._workspace_store()
+                ws_task_id = f"{self.id}_t{t.id}"
+                ws_store.upsert_task(
+                    ws_task_id,
+                    title=t.title,
+                    status=final_status,
+                    summary=final_summary,
+                    evidence=final_evidence,
+                    steps_count=len(getattr(b, "confirmed", []) or []),
+                )
+                ws_store.append_history(
+                    task_id=ws_task_id,
+                    role="assistant",
+                    kind=final_status,
+                    text=f"{t.title} -> {final_summary or final_status}",
+                )
+                if task_rec is not None:
+                    last_f = self.ring.newest()
+                    if last_f is not None:
+                        task_rec.capture_frame(last_f, caption=f"结束（{final_status}）：{final_summary[:80]}")
+                    art = await asyncio.to_thread(task_rec.save, status=final_status, summary=final_summary)
+                    if art is not None:
+                        ws_store.register_recording(
+                            recording_id=art.id,
+                            task_id=ws_task_id,
+                            title=art.title,
+                            file_path=art.html_path,
+                            mp4_path=art.mp4_path,
+                            frame_count=art.frame_count,
+                            duration_s=art.duration_s,
+                            created_at=art.created_at,
+                        )
+                await self.publish_workspace()
+            except Exception:
+                pass
+        self._active_task_recorder = None
         self.tasks.done(t.id)
         self.current = None
         await self._finish_active_schedule(ok=t.id not in self.stopped, note="已完成" if t.id not in self.stopped else "未完成或被中断")
@@ -2078,6 +2300,8 @@ class Session:
                 self._scheduler_task = None
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
+            if self._workspace is not None:
+                cleanup.callback(self._workspace.close)
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)

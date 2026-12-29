@@ -12,6 +12,7 @@ import type {
   DisplayInfo,
   KeepFocusMode,
   LiveEngine,
+  LiveTransport,
   ModelSpeed,
   MouseSpeed,
   NackScope,
@@ -60,6 +61,8 @@ export interface ConnectOptions {
   privacyMaskedApps?: string;
   smartVad?: boolean;
   liveEngine?: LiveEngine;
+  liveTransport?: LiveTransport;
+  saveRecordings?: boolean;
   displays?: DisplayInfo[];
   clientName?: string;
 }
@@ -146,6 +149,8 @@ export class VoxPilotClient {
           ...(opts.privacyMaskedApps ? { privacy_masked_apps: opts.privacyMaskedApps } : {}),
           smart_vad: opts.smartVad ?? true,
           live_engine: opts.liveEngine ?? "auto",
+          live_transport: opts.liveTransport ?? "auto",
+          save_recordings: opts.saveRecordings ?? true,
           capabilities: ["voice.out"],
         },
       });
@@ -345,5 +350,43 @@ export class VoxPilotClient {
 
   runScheduleNow(id: string): boolean {
     return this.send({ type: "schedule.run_now", data: { id } });
+  }
+
+  getWorkspace(): boolean {
+    return this.send({ type: "workspace.get", data: {} });
+  }
+
+  writeWorkspaceFile(path: string, content: string, taskId?: string): boolean {
+    return this.send({
+      type: "workspace.file.write",
+      data: { path, content, ...(taskId ? { task_id: taskId } : {}) },
+    });
+  }
+
+  deleteWorkspaceFile(path: string): boolean {
+    return this.send({ type: "workspace.file.delete", data: { path } });
+  }
+
+  deleteRecording(id: string): boolean {
+    return this.send({ type: "recording.delete", data: { id } });
+  }
+
+  sendWebRTCOffer(offerId: string, sdp: string, provider?: string, hasVideo = false): boolean {
+    return this.send({
+      type: "live.webrtc.offer",
+      data: {
+        offer_id: offerId,
+        sdp,
+        ...(provider ? { provider } : {}),
+        has_video: hasVideo,
+      },
+    });
+  }
+
+  sendLiveToolCall(callId: string, name: string, args: Record<string, unknown> = {}): boolean {
+    return this.send({
+      type: "live.tool.call",
+      data: { call_id: callId, name, args },
+    });
   }
 }

@@ -356,6 +356,79 @@ fn reset_clean_browser_profile() -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn relaunch_as_admin(app: tauri::AppHandle, state: State<'_, DesktopState>) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+        let verb: Vec<u16> = std::ffi::OsStr::new("runas")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let file: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if rc <= 32 {
+            return Err("用户取消了管理员授权，或系统阻止了提权启动。".to_string());
+        }
+        if let Ok(mut agent) = state.agent.lock() {
+            agent.stop();
+        }
+        if let Ok(mut mgr) = state.brain.lock() {
+            mgr.stop();
+        }
+        app.exit(0);
+        Ok(true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, state);
+        Err("当前系统无需 Windows 管理员提权重启。".to_string())
+    }
+}
+
+#[tauri::command]
+fn open_local_path(path: String) -> Result<(), String> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let h = PathBuf::from(home);
+        roots.push(h.join("Documents").join("VoxPilot"));
+        roots.push(h.join("VoxPilot"));
+    }
+    let validated = voxpilot_desktop_core::validate_safe_open_path(&path, &roots)?;
+    if validated.extension().is_none() && !validated.exists() {
+        let _ = std::fs::create_dir_all(&validated);
+    }
+    open_url_in_browser(&validated.to_string_lossy())
+}
+
+#[tauri::command]
 fn sync_overlay(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
@@ -547,6 +620,8 @@ pub fn run() {
             set_capture_shield,
             launch_clean_browser,
             reset_clean_browser_profile,
+            relaunch_as_admin,
+            open_local_path,
             sync_overlay,
         ])
         .run(tauri::generate_context!())

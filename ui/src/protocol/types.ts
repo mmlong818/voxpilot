@@ -13,6 +13,8 @@ export type KeepFocusMode = "automatic" | "always" | "never";
 
 export type LiveEngine = "auto" | "gpt-live-1.2" | "gpt-realtime-2.1";
 
+export type LiveTransport = "auto" | "webrtc" | "websocket";
+
 export type DockPosition = "left" | "center" | "right";
 
 export interface SessionPreferences {
@@ -27,6 +29,8 @@ export interface SessionPreferences {
   privacy_masked_apps?: string;
   smart_vad?: boolean;
   live_engine?: LiveEngine;
+  live_transport?: LiveTransport;
+  save_recordings?: boolean;
 }
 
 export type CaptureScope = "screen" | "app";
@@ -65,6 +69,8 @@ export interface SessionCreateData {
   privacy_masked_apps?: string;
   smart_vad?: boolean;
   live_engine?: LiveEngine;
+  live_transport?: LiveTransport;
+  save_recordings?: boolean;
 }
 
 export interface InputTextAppendData {
@@ -169,7 +175,7 @@ export interface ConfirmRequestData {
 }
 
 export interface InkDrawData {
-  shape: "circle" | "rect" | "arrow" | "line" | "text" | "clear";
+  shape: "circle" | "rect" | "arrow" | "line" | "text" | "polyline" | "backdrop" | "clear";
   params: Record<string, unknown>;
   color?: string;
   ttl_ms?: number;
@@ -330,6 +336,63 @@ export interface SchedulesUpdatedData {
   schedules: ScheduledJobItem[];
 }
 
+export interface WorkspaceTaskItem {
+  id: string;
+  title: string;
+  status: string;
+  summary: string;
+  evidence?: string;
+  steps_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface WorkspaceFileItem {
+  id: string;
+  task_id: string;
+  path: string;
+  revision: number;
+  byte_count: number;
+  updated_at: number;
+  preview: string;
+  content?: string;
+}
+
+export interface WorkspaceRecordingItem {
+  id: string;
+  task_id: string;
+  title: string;
+  file_path: string;
+  mp4_path?: string;
+  frame_count: number;
+  duration_s: number;
+  created_at: number;
+  exists?: boolean;
+}
+
+export interface WorkspaceSnapshot {
+  encrypted: boolean;
+  dpapi_backed?: boolean;
+  recordings_dir?: string;
+  tasks: WorkspaceTaskItem[];
+  files: WorkspaceFileItem[];
+  recordings: WorkspaceRecordingItem[];
+}
+
+export interface LiveWebRTCAnswerData {
+  offer_id: string;
+  ok: boolean;
+  sdp?: string;
+  model?: string;
+  fallback_reason?: string;
+  error?: string;
+}
+
+export interface LiveToolResultData {
+  call_id: string;
+  result: Record<string, unknown>;
+}
+
 export type ClientEvent =
   | { type: "session.create"; data: SessionCreateData }
   | { type: "session.preferences"; data: Partial<SessionPreferences> }
@@ -346,6 +409,8 @@ export type ClientEvent =
   | { type: "media.frame.meta"; data: FrameMetaData }
   | { type: "live.start"; data: LiveStartData }
   | { type: "live.stop"; data: Record<string, never> }
+  | { type: "live.webrtc.offer"; data: { offer_id: string; sdp: string; provider?: string | null; has_video?: boolean } }
+  | { type: "live.tool.call"; data: { call_id: string; name: string; args?: Record<string, unknown> } }
   | { type: "routine.list"; data: Record<string, never> }
   | { type: "routine.save"; data: { name?: string; triggers?: string[]; steps?: string[]; from_last?: boolean } }
   | { type: "routine.delete"; data: { name: string } }
@@ -359,7 +424,11 @@ export type ClientEvent =
   | { type: "schedule.save"; data: ScheduleSaveData }
   | { type: "schedule.toggle"; data: { id: string; enabled?: boolean } }
   | { type: "schedule.delete"; data: { id: string } }
-  | { type: "schedule.run_now"; data: { id: string } };
+  | { type: "schedule.run_now"; data: { id: string } }
+  | { type: "workspace.get"; data: Record<string, never> }
+  | { type: "workspace.file.write"; data: { path: string; content: string; task_id?: string } }
+  | { type: "workspace.file.delete"; data: { path: string } }
+  | { type: "recording.delete"; data: { id: string } };
 
 export interface BrainEnvelope<TType extends string = string, TData = Record<string, unknown>> {
   type: TType;
@@ -387,11 +456,14 @@ export type BrainEvent =
   | BrainEnvelope<"live.state", LiveStateData>
   | BrainEnvelope<"live.transcript", LiveTranscriptData>
   | BrainEnvelope<"live.activity", LiveActivityData>
+  | BrainEnvelope<"live.webrtc.answer", LiveWebRTCAnswerData>
+  | BrainEnvelope<"live.tool.result", LiveToolResultData>
   | BrainEnvelope<"ax.query", { query_id: string; app?: string | null }>
   | BrainEnvelope<"routines.updated", RoutinesUpdatedData>
   | BrainEnvelope<"memory.updated", MemorySnapshot>
   | BrainEnvelope<"demo.state", DemoStateData>
   | BrainEnvelope<"task.progress", TaskProgressData>
-  | BrainEnvelope<"schedules.updated", SchedulesUpdatedData>;
+  | BrainEnvelope<"schedules.updated", SchedulesUpdatedData>
+  | BrainEnvelope<"workspace.updated", WorkspaceSnapshot>;
 
 export const DEFAULT_BRAIN_URL = "ws://127.0.0.1:8765/v1/session";
