@@ -18,6 +18,7 @@ import {
   listSavedKeys,
   loadStoredPrefs,
   loadStoredTimeline,
+  normalizeReplyOpacity,
   openLocalPath,
   openReleasesPage,
   openTokenCreatePage,
@@ -151,7 +152,7 @@ export const App: React.FC = () => {
   }
 
   const stored = useRef(loadStoredPrefs()).current;
-  const initialMode: SessionMode = detectPlatform() === "desktop-tauri" ? "drive" : "dry-run";
+  const initialMode: SessionMode = "drive";
   const [state, dispatch] = useReducer(sessionReducer, initialMode, (mode: SessionMode) => {
     const init = createInitialState(mode, loadStoredTimeline<TimelineEntry>());
     return {
@@ -179,19 +180,12 @@ export const App: React.FC = () => {
   const [dockPosition, setDockPosition] = useState<DockPosition>(stored.dockPosition);
   const [replyStyle, setReplyStyle] = useState<ReplyBubbleStyle>(stored.replyStyle);
   const [replySize, setReplySize] = useState<ReplyBubbleSize>(stored.replySize);
+  const [replyOpacity, setReplyOpacity] = useState<number>(stored.replyOpacity);
   const [captureShield, setCaptureShieldState] = useState<boolean>(stored.captureShield);
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => !hasCompletedOnboarding());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
-  const [inputText, setInputText] = useState<string>(() => {
-    try {
-      return typeof window !== "undefined"
-        ? window.localStorage.getItem("voxpilot.composerDraft.v1") || ""
-        : "";
-    } catch {
-      return "";
-    }
-  });
+  const [webInputText, setWebInputText] = useState<string>("");
   const [recording, setRecording] = useState(false);
   const [webrtcLiveOn, setWebrtcLiveOn] = useState(false);
   const [shareStream, setShareStream] = useState<MediaStream | null>(null);
@@ -199,7 +193,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.31",
+    appVersion: "0.3.32",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -219,11 +213,8 @@ export const App: React.FC = () => {
   const [updateError, setUpdateError] = useState<string | null>(null);
 
   const clientRef = useRef<VoxPilotClient | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastEscRef = useRef<number>(0);
-  const reopenOnCompleteRef = useRef<boolean>(false);
-  const prevLabelRef = useRef<string>(state.label);
   const shareTimerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -253,35 +244,6 @@ export const App: React.FC = () => {
   const brainBootAttemptedRef = useRef<boolean>(false);
   const prefsRef = useRef<SessionPreferences>(state.preferences);
   prefsRef.current = state.preferences;
-
-  useEffect(() => {
-    try {
-      if (typeof window !== "undefined") {
-        if (inputText) {
-          window.localStorage.setItem("voxpilot.composerDraft.v1", inputText);
-        } else {
-          window.localStorage.removeItem("voxpilot.composerDraft.v1");
-        }
-      }
-    } catch {
-      // Ignore storage quota / private mode failures.
-    }
-  }, [inputText]);
-
-  useEffect(() => {
-    const prev = prevLabelRef.current;
-    prevLabelRef.current = state.label;
-    if (
-      reopenOnCompleteRef.current &&
-      prev !== "Listening" &&
-      state.label === "Listening" &&
-      !onboardingOpen &&
-      !settingsOpen
-    ) {
-      reopenOnCompleteRef.current = false;
-      window.setTimeout(() => inputRef.current?.focus(), 60);
-    }
-  }, [state.label, onboardingOpen, settingsOpen]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -326,7 +288,7 @@ export const App: React.FC = () => {
               if (res.updateAvailable) {
                 dispatch({
                   type: "set_reply",
-                  text: `发现 VoxPilot 新版本 v${res.latestVersion}，点右侧 ⚙ 即可一键自动升级！`,
+                  text: `发现 VoxPilot 新版本 v${res.latestVersion}，右键右下角托盘图标 → 打开设置即可一键升级！`,
                 });
               }
             })
@@ -340,36 +302,50 @@ export const App: React.FC = () => {
   }, []);
 
   const dockAnchorRef = useRef<HTMLDivElement | null>(null);
-  const lastDockHeightRef = useRef<number>(0);
+  const lastDockSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
 
   // Keep Tauri floating dock expanded for Onboarding / Settings, and dynamically auto-fit
-  // its height in compact mode so the bottom reply bubble / progress pill / safety card
-  // is NEVER clipped in half (including on very first startup).
+  // BOTH width and height in compact mode: shrinks down to the tiny single mic orb when idle
+  // (never blocking browser tabs!) and expands smoothly whenever text/cards appear below.
   useEffect(() => {
     if (!runtime.supportsCompactWindow) return;
     const expanded = onboardingOpen || settingsOpen;
     if (expanded) {
-      lastDockHeightRef.current = 0;
+      lastDockSizeRef.current = { w: 0, h: 0 };
       void setCompactWindow(false);
       return;
     }
 
-    const syncDockHeight = () => {
+    const hasSubCard = Boolean(
+      state.pendingConfirm ||
+        state.demoState?.recording ||
+        state.liveReconnecting ||
+        (state.taskProgress && state.taskProgress.status !== "done") ||
+        state.lastReply,
+    );
+
+    const syncDockBounds = () => {
       const el = dockAnchorRef.current;
-      const measured = el ? Math.ceil(el.getBoundingClientRect().height) + 22 : 84;
-      const target = Math.max(84, Math.min(420, measured));
-      if (Math.abs(target - lastDockHeightRef.current) >= 2) {
-        lastDockHeightRef.current = target;
-        void setDockHeight(target);
+      const pill = el?.querySelector<HTMLElement>(".sd-pill.is-minimal");
+      const targetW = hasSubCard
+        ? state.pendingConfirm
+          ? 520
+          : 480
+        : Math.max(96, Math.min(340, Math.ceil((pill?.getBoundingClientRect().width ?? 76) + 28)));
+      const measuredH = el ? Math.ceil(el.getBoundingClientRect().height) + 18 : 64;
+      const targetH = Math.max(60, Math.min(420, measuredH));
+      const prev = lastDockSizeRef.current;
+      if (Math.abs(targetW - prev.w) >= 4 || Math.abs(targetH - prev.h) >= 2) {
+        lastDockSizeRef.current = { w: targetW, h: targetH };
+        void setDockHeight(targetH, targetW);
       }
     };
 
-    // Measure immediately on mount/state change and once more after font/layout settle.
-    const rafId = window.requestAnimationFrame(syncDockHeight);
-    const settleTimer = window.setTimeout(syncDockHeight, 120);
+    const rafId = window.requestAnimationFrame(syncDockBounds);
+    const settleTimer = window.setTimeout(syncDockBounds, 120);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined" && dockAnchorRef.current) {
-      ro = new ResizeObserver(syncDockHeight);
+      ro = new ResizeObserver(syncDockBounds);
       ro.observe(dockAnchorRef.current);
     }
     return () => {
@@ -381,6 +357,12 @@ export const App: React.FC = () => {
     runtime.supportsCompactWindow,
     onboardingOpen,
     settingsOpen,
+    recording,
+    state.liveOn,
+    webrtcLiveOn,
+    state.label,
+    state.mode,
+    state.preferences.allowed_app,
     state.lastReply,
     state.elevatedRequired,
     state.taskProgress,
@@ -541,7 +523,9 @@ export const App: React.FC = () => {
             finalTranscript = finals;
             const shown = (finals + interim).trim();
             latestTranscript = shown;
-            if (shown) setInputText(shown);
+            if (shown) {
+              dispatch({ type: "set_reply", text: `正在听：${shown}` });
+            }
           };
           rec.onerror = (ev) => {
             speechRecRef.current = null;
@@ -550,8 +534,8 @@ export const App: React.FC = () => {
               type: "set_reply",
               text:
                 ev.error === "not-allowed"
-                  ? "麦克风权限被拒绝，请在 Windows 隐私设置中允许麦克风，或直接打字 / 按 Win+H 语音输入。"
-                  : "系统在线语音识别暂不可用，可配置 OpenAI 官方密钥开启 GPT 实时音视频控制。",
+                  ? "麦克风权限被拒绝，请在 Windows 隐私设置中允许麦克风访问。"
+                  : "系统在线语音识别暂不可用，请右键托盘图标 → 打开设置填写 OpenAI 官方密钥。",
             });
           };
           rec.onend = () => {
@@ -559,7 +543,6 @@ export const App: React.FC = () => {
             setRecording(false);
             const spoken = (finalTranscript || latestTranscript).trim();
             if (spoken) {
-              setInputText("");
               dispatch({ type: "set_reply", text: `听到：${spoken}` });
               void sendCommandRef.current(spoken);
             }
@@ -577,7 +560,7 @@ export const App: React.FC = () => {
     if (!navigator.mediaDevices?.getUserMedia) {
       dispatch({
         type: "set_reply",
-        text: "当前环境不支持麦克风录音，可直接输入文字指令或按 Win+H 系统语音输入。",
+        text: "当前环境不支持麦克风录音，请检查系统麦克风权限。",
       });
       return;
     }
@@ -660,6 +643,7 @@ export const App: React.FC = () => {
             if (!final) return;
             if (role === "user") {
               dispatch({ type: "user_sent", text });
+              dispatch({ type: "set_reply", text: `听到：${text}` });
             } else {
               dispatch({ type: "set_reply", text });
             }
@@ -783,7 +767,36 @@ export const App: React.FC = () => {
     });
   }, [recording, state.liveOn, webrtcLiveOn, stopRecording]);
 
-  // Global double-Esc emergency stop (or single Esc to cancel reconnect) + Ctrl+D voice-text switch.
+  // Listen to native Windows system tray menu & global shortcut actions dispatched from Tauri Rust.
+  useEffect(() => {
+    const onNative = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ action?: string; section?: string | null }>).detail;
+      if (!detail?.action) return;
+      if (detail.action === "open-settings") {
+        setOnboardingOpen(false);
+        const sec = detail.section;
+        if (sec === "guide" || sec === "general" || sec === "model" || sec === "activity") {
+          setSettingsSection(sec);
+        } else {
+          setSettingsSection(updateInfo?.updateAvailable ? "model" : "general");
+        }
+        setSettingsOpen(true);
+      } else if (detail.action === "toggle-voice") {
+        handleToggleVoice();
+      } else if (detail.action === "emergency-stop") {
+        handleEmergencyStop();
+      } else if (detail.action === "snap-position") {
+        const pos = detail.section;
+        if (pos === "left" || pos === "center" || pos === "right") {
+          setDockPosition(pos);
+        }
+      }
+    };
+    window.addEventListener("voxpilot-native", onNative);
+    return () => window.removeEventListener("voxpilot-native", onNative);
+  }, [handleEmergencyStop, handleToggleVoice, updateInfo?.updateAvailable]);
+
+  // Global double-Esc emergency stop (or single Esc to cancel reconnect) + Ctrl+D voice toggle.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -805,7 +818,6 @@ export const App: React.FC = () => {
         e.preventDefault();
         if (recording || state.liveOn || webrtcLiveOn || state.liveReconnecting) {
           stopRecording();
-          inputRef.current?.focus();
         } else {
           void startRecording();
         }
@@ -956,6 +968,7 @@ export const App: React.FC = () => {
         dockPosition: DockPosition;
         replyStyle: ReplyBubbleStyle;
         replySize: ReplyBubbleSize;
+        replyOpacity: number;
         captureShield: boolean;
       }>,
     ) => {
@@ -967,6 +980,7 @@ export const App: React.FC = () => {
         dockPosition: overrides?.dockPosition ?? dockPosition,
         replyStyle: overrides?.replyStyle ?? replyStyle,
         replySize: overrides?.replySize ?? replySize,
+        replyOpacity: overrides?.replyOpacity ?? replyOpacity,
         captureShield: overrides?.captureShield ?? captureShield,
         allowedApp: p.allowed_app ?? "",
         privacyMaskPasswords: p.privacy_mask_passwords ?? true,
@@ -977,7 +991,7 @@ export const App: React.FC = () => {
         saveRecordings: p.save_recordings ?? true,
       });
     },
-    [captureShield, dockPosition, replySize, replyStyle],
+    [captureShield, dockPosition, replyOpacity, replySize, replyStyle],
   );
 
   const handleUpdatePreferences = useCallback(
@@ -993,21 +1007,16 @@ export const App: React.FC = () => {
   );
 
   const handleCycleMode = useCallback(() => {
-    const order: SessionMode[] =
-      runtime.supportsNativeBrain || detectPlatform() === "desktop-tauri"
-        ? ["drive", "guide", "background"]
-        : ["dry-run", "guide"];
-    const idx = order.indexOf(state.mode);
-    const next = order[(idx + 1) % order.length];
+    const next: SessionMode = state.mode === "background" ? "drive" : "background";
     handleUpdatePreferences({ mode: next });
-    const desc: Record<SessionMode, string> = {
-      drive: "已切至「代操作」模式：AI 可看屏并操作鼠标键盘。",
-      guide: "已切至「只指路」教学模式：AI 绝不动鼠标，只在屏幕上画圈讲解步骤。",
-      background: "已切至「后台」静默模式：优先通过 UIA 后台操作控件，不抢你的真鼠标。",
-      "dry-run": "已切至「演练」模式：只展示规划，不触发真实点击。",
-    };
-    dispatch({ type: "set_reply", text: desc[next] });
-  }, [handleUpdatePreferences, runtime.supportsNativeBrain, state.mode]);
+    dispatch({
+      type: "set_reply",
+      text:
+        next === "drive"
+          ? "已切至「代操作」模式：AI 可看屏并操作鼠标键盘。"
+          : "已切至「后台」模式：优先通过系统控件接口在后台操作，不抢你的真鼠标。",
+    });
+  }, [handleUpdatePreferences, state.mode]);
 
   const handleDockPositionChange = useCallback(
     (pos: DockPosition) => {
@@ -1030,6 +1039,15 @@ export const App: React.FC = () => {
     (nextSize: ReplyBubbleSize) => {
       setReplySize(nextSize);
       persistPrefs(prefsRef.current, { replySize: nextSize });
+    },
+    [persistPrefs],
+  );
+
+  const handleReplyOpacityChange = useCallback(
+    (nextOpacity: number) => {
+      const normalized = normalizeReplyOpacity(nextOpacity, 80);
+      setReplyOpacity(normalized);
+      persistPrefs(prefsRef.current, { replyOpacity: normalized });
     },
     [persistPrefs],
   );
@@ -1068,12 +1086,6 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const handleCycleSnap = useCallback(() => {
-    const order: DockPosition[] = ["center", "left", "right"];
-    const next = order[(order.indexOf(dockPosition) + 1) % order.length];
-    handleDockPositionChange(next);
-  }, [dockPosition, handleDockPositionChange]);
-
   const handleResetMemory = useCallback(() => {
     clientRef.current?.resetMemory();
     dispatch({ type: "clear_timeline" });
@@ -1109,7 +1121,7 @@ export const App: React.FC = () => {
       if (!ok) {
         dispatch({
           type: "set_reply",
-          text: "尚未连接到 VoxPilot 大脑服务，请点右侧 ⚙ 检查连接或启动本地大脑。",
+          text: "尚未连接到 VoxPilot 大脑服务，请右键右下角托盘图标 → 打开设置检查连接。",
         });
       }
     },
@@ -1349,16 +1361,13 @@ export const App: React.FC = () => {
               connection={state.connection}
               label={state.label}
               mode={state.mode}
-              inputText={inputText}
               recording={recording}
               liveOn={state.liveOn || webrtcLiveOn}
               liveReconnecting={state.liveReconnecting}
-              dockPosition={dockPosition}
               replyStyle={replyStyle}
               replySize={replySize}
+              replyOpacity={replyOpacity}
               allowedApp={state.preferences.allowed_app ?? ""}
-              settingsOpen={settingsOpen}
-              guideOpen={settingsOpen && settingsSection === "guide"}
               hasUpdate={Boolean(updateInfo?.updateAvailable)}
               demoState={state.demoState}
               taskProgress={state.taskProgress}
@@ -1366,30 +1375,11 @@ export const App: React.FC = () => {
               elevatedRequired={state.elevatedRequired}
               isElevated={Boolean(runtime.isElevated)}
               pendingConfirm={state.pendingConfirm}
-              inputRef={inputRef}
-              onInputChange={setInputText}
-              onSubmitText={(reopenAfter) => {
-                const text = inputText;
-                if (reopenAfter) {
-                  reopenOnCompleteRef.current = true;
-                }
-                setInputText("");
-                void sendCommand(text);
-              }}
               onToggleVoice={handleToggleVoice}
               onCycleMode={handleCycleMode}
               onStop={handleEmergencyStop}
-              onCycleSnap={handleCycleSnap}
-              onOpenGuide={() => {
-                if (settingsOpen && settingsSection === "guide") {
-                  setSettingsOpen(false);
-                } else {
-                  setSettingsSection("guide");
-                  setSettingsOpen(true);
-                }
-              }}
               onToggleSettings={() => {
-                if (settingsOpen && settingsSection !== "guide") {
+                if (settingsOpen) {
                   setSettingsOpen(false);
                 } else {
                   setSettingsSection(updateInfo?.updateAvailable ? "model" : "general");
@@ -1419,6 +1409,7 @@ export const App: React.FC = () => {
                 dockPosition={dockPosition}
                 replyStyle={replyStyle}
                 replySize={replySize}
+                replyOpacity={replyOpacity}
                 captureShield={captureShield}
                 theme={theme}
                 runtime={runtime}
@@ -1446,6 +1437,7 @@ export const App: React.FC = () => {
                 onDockPositionChange={handleDockPositionChange}
                 onReplyStyleChange={handleReplyStyleChange}
                 onReplySizeChange={handleReplySizeChange}
+                onReplyOpacityChange={handleReplyOpacityChange}
                 onCaptureShieldChange={handleCaptureShieldChange}
                 onLaunchCleanBrowser={handleLaunchCleanBrowser}
                 onResetCleanBrowser={handleResetCleanBrowser}
@@ -1572,14 +1564,34 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {/* In Web / Mobile PWA mode, render a clean minimal canvas underneath the floating pill */}
+      {/* In Web / Mobile PWA mode, render a clean minimal canvas underneath the floating mic button */}
       {!isDesktopTransparent && (
         <section className="sd-web-canvas" aria-label="实时屏幕与浮层预览">
           <div className="sd-web-toolbar">
             <span>
-              VoxPilot · {state.connection === "connected" ? `已连接 (${state.mode})` : "离线等待连接"}
+              VoxPilot · {state.connection === "connected" ? `已连接 (${state.mode === "background" ? "后台" : "代操作"})` : "离线等待连接"}
             </span>
             <div className="sd-inline-group">
+              <form
+                className="sd-inline-group"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const t = webInputText.trim();
+                  if (!t) return;
+                  setWebInputText("");
+                  void sendCommand(t);
+                }}
+              >
+                <input
+                  className="sd-field"
+                  style={{ width: 180 }}
+                  type="text"
+                  value={webInputText}
+                  onChange={(e) => setWebInputText(e.target.value)}
+                  placeholder="网页预览快捷输入…"
+                  aria-label="网页预览快捷输入"
+                />
+              </form>
               {shareStream ? (
                 <button type="button" className="sd-btn-ghost" onClick={stopScreenShare}>
                   停止共享画面 ({frameCount})
@@ -1589,6 +1601,16 @@ export const App: React.FC = () => {
                   共享屏幕画面
                 </button>
               )}
+              <button
+                type="button"
+                className="sd-btn-ghost"
+                onClick={() => {
+                  setSettingsSection("general");
+                  setSettingsOpen((o) => !o);
+                }}
+              >
+                设置
+              </button>
             </div>
           </div>
 
@@ -1597,9 +1619,9 @@ export const App: React.FC = () => {
               <video ref={videoRef} className="sd-video" autoPlay muted playsInline />
             ) : (
               <div className="sd-empty-stage">
-                <h2>说话或输入，VoxPilot 直接帮你操作电脑</h2>
+                <h2>点击上方麦克风，VoxPilot 直接帮你操作电脑</h2>
                 <p>
-                  上方悬浮条支持随时在语音与文字间切换（Ctrl+D），连按两次 Esc 可随时急停。点右上角 ? 可查看使用指南与一键示例，点 ⚙ 可配置常用设置与模型密钥。
+                  顶部仅保留极简麦克风小钮（Ctrl+D 开关语音），连按两次 Esc 随时急停；桌面端右键任务栏右下角托盘图标（或右键顶部麦克风）可打开设置与使用指南。
                 </p>
                 <div className="sd-chip-row" style={{ justifyContent: "center" }}>
                   {INSTANT_PRESETS.slice(0, 6).map((p) => (

@@ -262,4 +262,17 @@ describe("remote pairing & subprotocol auth helpers", () => {
     expect(buildAuthProtocols("")).toBeUndefined();
     expect(buildAuthProtocols("tok-123")).toEqual(["voxpilot.v1", "voxpilot-auth.tok-123"]);
   });
+
+  it("normalizes reply bubble opacity to 30%–100% in 10% increments", async () => {
+    const { normalizeReplyOpacity, REPLY_OPACITY_STEPS, DEFAULT_SKYDIVE_PREFS } = await import("../bridge/platform");
+    expect(REPLY_OPACITY_STEPS).toEqual([30, 40, 50, 60, 70, 80, 90, 100]);
+    expect(DEFAULT_SKYDIVE_PREFS.replyOpacity).toBe(80);
+    expect(normalizeReplyOpacity(30)).toBe(30);
+    expect(normalizeReplyOpacity(100)).toBe(100);
+    expect(normalizeReplyOpacity(10)).toBe(30);
+    expect(normalizeReplyOpacity(140)).toBe(100);
+    expect(normalizeReplyOpacity(64)).toBe(60);
+    expect(normalizeReplyOpacity(66)).toBe(70);
+    expect(normalizeReplyOpacity("invalid", 80)).toBe(80);
+  });
 });

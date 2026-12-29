@@ -110,7 +110,16 @@ html[data-transparent="true"] #root {
   width: 100%;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
+}
+
+.sd-dock-anchor.pos-left .sd-dock-stack {
+  align-items: flex-start;
+}
+
+.sd-dock-anchor.pos-right .sd-dock-stack {
+  align-items: flex-end;
 }
 
 /* Skydive Signature Floating Pill */
@@ -127,6 +136,71 @@ html[data-transparent="true"] #root {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* Ultra-minimal single microphone capsule */
+.sd-pill.is-minimal {
+  width: fit-content;
+  min-height: 46px;
+  padding: 4px;
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.84);
+}
+
+:root[data-theme="dark"] .sd-pill.is-minimal {
+  background: rgba(24, 27, 34, 0.84);
+}
+
+.sd-mic-orb {
+  position: relative;
+  min-width: 38px;
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background: var(--sd-accent);
+  color: var(--sd-accent-fg);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 140ms ease, opacity 140ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.sd-mic-orb:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.18);
+}
+
+.sd-mic-orb:active {
+  transform: translateY(0);
+}
+
+.sd-mic-orb.is-offline {
+  opacity: 0.65;
+}
+
+.sd-mic-orb.is-listening {
+  padding: 0 14px;
+  background: rgba(37, 99, 235, 0.15);
+  color: #2563eb;
+  border-color: rgba(37, 99, 235, 0.4);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.sd-mic-svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.sd-mic-label {
+  white-space: nowrap;
 }
 
 .sd-icon-btn {
@@ -168,6 +242,11 @@ html[data-transparent="true"] #root {
   border-top-color: var(--sd-fg);
   animation: sd-spin 750ms linear infinite;
   display: block;
+}
+
+.sd-spinner.is-light {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: currentColor;
 }
 
 @keyframes sd-spin {
@@ -266,7 +345,7 @@ html[data-transparent="true"] #root {
 }
 
 .sd-stop-btn {
-  height: 34px;
+  height: 36px;
   padding: 0 11px;
   border-radius: 9999px;
   border: none;
@@ -291,6 +370,7 @@ html[data-transparent="true"] #root {
 
 /* Watch-Me-Do Live Demonstration Bar */
 .sd-demo-bar {
+  width: 100%;
   border-radius: 16px;
   border: 1.5px solid rgba(220, 38, 38, 0.45);
   background: var(--sd-surface);
@@ -333,10 +413,12 @@ html[data-transparent="true"] #root {
 
 /* Multi-Step Live Progress & Auto Self-Recovery Pill */
 .sd-progress-pill {
+  width: 100%;
   border-radius: 14px;
-  border: 1px solid var(--sd-border);
-  background: var(--sd-surface);
-  backdrop-filter: blur(18px);
+  border: 1px solid rgba(17, 24, 39, calc(0.14 * var(--sd-reply-alpha, 0.85)));
+  background: rgba(255, 255, 255, var(--sd-reply-alpha, 0.85));
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   box-shadow: var(--sd-shadow);
   padding: 8px 12px;
   display: flex;
@@ -345,9 +427,14 @@ html[data-transparent="true"] #root {
   font-size: 12px;
 }
 
+:root[data-theme="dark"] .sd-progress-pill {
+  background: rgba(24, 27, 34, var(--sd-reply-alpha, 0.85));
+  border-color: rgba(255, 255, 255, calc(0.18 * var(--sd-reply-alpha, 0.85)));
+}
+
 .sd-progress-pill.is-recovering {
   border-color: rgba(217, 119, 6, 0.55);
-  background: rgba(254, 243, 199, 0.92);
+  background: rgba(254, 243, 199, var(--sd-reply-alpha, 0.92));
   color: #78350f;
 }
 
@@ -392,13 +479,15 @@ html[data-transparent="true"] #root {
   background: #d97706;
 }
 
-/* On-Screen Reply Bubble */
+/* On-Screen Reply Bubble (30%–100% configurable background opacity) */
 .sd-reply-bubble {
+  width: 100%;
   border-radius: 16px;
-  border: 1px solid var(--sd-border);
-  background: var(--sd-surface);
-  backdrop-filter: blur(18px);
-  box-shadow: var(--sd-shadow);
+  border: 1px solid rgba(17, 24, 39, calc(0.15 * var(--sd-reply-alpha, 0.8)));
+  background: rgba(255, 255, 255, var(--sd-reply-alpha, 0.8));
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, calc(0.14 * var(--sd-reply-alpha, 0.8)));
   padding: 9px 13px;
   display: flex;
   align-items: flex-start;
@@ -408,11 +497,17 @@ html[data-transparent="true"] #root {
   line-height: 1.5;
   max-height: 220px;
   overflow-y: auto;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+:root[data-theme="dark"] .sd-reply-bubble {
+  background: rgba(24, 27, 34, var(--sd-reply-alpha, 0.8));
+  border-color: rgba(255, 255, 255, calc(0.18 * var(--sd-reply-alpha, 0.8)));
 }
 
 .sd-reply-bubble.is-style-dark {
-  background: rgba(15, 23, 42, 0.92);
-  border-color: rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, var(--sd-reply-alpha, 0.85));
+  border-color: rgba(148, 163, 184, calc(0.4 * var(--sd-reply-alpha, 0.85)));
   color: #f8fafc;
 }
 
@@ -421,8 +516,8 @@ html[data-transparent="true"] #root {
 }
 
 .sd-reply-bubble.is-style-accent {
-  background: rgba(254, 243, 199, 0.96);
-  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(254, 243, 199, var(--sd-reply-alpha, 0.88));
+  border-color: rgba(217, 119, 6, calc(0.48 * var(--sd-reply-alpha, 0.88)));
   color: #78350f;
 }
 
@@ -450,8 +545,65 @@ html[data-transparent="true"] #root {
   flex-shrink: 0;
 }
 
+/* Opacity Slider & Preview inside Settings */
+.sd-opacity-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sd-opacity-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sd-opacity-slider {
+  flex: 1;
+  accent-color: var(--sd-accent);
+  cursor: pointer;
+}
+
+.sd-opacity-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sd-opacity-step {
+  border: 1px solid var(--sd-border-soft);
+  background: var(--sd-subtle);
+  color: var(--sd-muted);
+  border-radius: 8px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-family: var(--sd-mono);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.sd-opacity-step.is-active {
+  background: var(--sd-accent);
+  color: var(--sd-accent-fg);
+  border-color: transparent;
+}
+
+.sd-opacity-preview-bg {
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--sd-border-soft);
+  background-image:
+    linear-gradient(45deg, rgba(148, 163, 184, 0.22) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(148, 163, 184, 0.22) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.22) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.22) 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+}
+
 /* Inline Consequential Action Review Pill */
 .sd-review-card {
+  width: 100%;
   border-radius: 18px;
   border: 1.5px solid var(--sd-warn);
   background: var(--sd-surface);

@@ -2,6 +2,17 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.32] — 2026-12-29 (Ultra-Minimal Single Mic Capsule, Tray Right-Click Settings, 30%–100% Text Box Opacity, Simplified Modes & Redesigned 3-Step Onboarding)
+- **Ultra-Minimal Skydive-Style Floating Microphone Button (`ui/src/components/SkydiveDock.tsx`, `ui/src/styles/app.css`, `desktop/src-tauri/src/lib.rs`, `desktop/src-tauri/tauri.conf.json`)**:
+  - Removed the dock-snap toggle button, top text input bar, `?` guide button, and `⚙` settings button from the floating pill — idle state is now a **single compact floating microphone button** at the top of the screen, with dynamic compact window width/height shrinking (`minWidth: 96`, `minHeight: 56`) so it never blocks browser tabs or window titlebars.
+  - Upgraded the Windows bottom-right system tray right-click menu with **「开始 / 停止语音 (Ctrl+D)」**, **「打开设置…」**, and **「使用指南与新手引导」** (plus right-clicking the top mic button also opens Settings directly).
+- **Reply Text Box Opacity Control (`ui/src/bridge/platform.ts`, `ui/src/components/SkydiveSettings.tsx`, `ui/src/components/SkydiveDock.tsx`, `ui/src/styles/app.css`)**:
+  - Retained live speech & reply text display underneath the mic button and added a **30%–100% opacity setting in 10% steps** (draggable slider + clickable `30%..100%` notch buttons + live translucent preview right inside Settings → 常用设置).
+- **Simplified Modes (`ui/src/components/SkydiveSettings.tsx`, `ui/src/App.tsx`)**:
+  - Removed `演练` (`dry-run`) and `只指路` (`guide`) from user-facing Settings and mode switching, keeping only **`代操作` (`drive`)** and **`后台` (`background`)**.
+- **Redesigned 3-Step Onboarding & Usage Guide (`ui/src/components/SkydiveOnboarding.tsx`, `ui/src/components/SkydiveSettings.tsx`, `src/freefall/server/session.py`)**:
+  - Re-planned all 3 onboarding steps around the simplified voice-first workflow: **1. 极简用法与麦克风检测** (top mic orb + bottom-right tray right-click Settings + safety/double-Esc) → **2. 填入模型密钥** (clean OpenAI key setup, no removed demo-mode jargon) → **3. 计算器实战验证**.
+
 ## [v0.3.31] — 2026-12-28 (Full Skydive Capability Parity: WebRTC Live Audio+Video, Freehand Screen Ink, Encrypted SQLite Workspace + Task Recordings & One-Click Admin Relaunch)
 - **WebRTC Direct Live Audio + Optional Video Transport (`live/webrtc.py`, `server/session.py`, `ui/src/protocol/webrtcLive.ts`, `ui/src/App.tsx`, `ui/src/components/SkydiveSettings.tsx`)**:
   - Added native browser/WebView2 `RTCPeerConnection` client (`WebRTCLiveClient`) using Opus microphone audio, optional screen-share video track, and `oai-events` DataChannel bridged to VoxPilot's local Brain (`live.webrtc.offer` / `live.webrtc.answer` / `live.tool.call` / `live.tool.result`) while keeping the user's OpenAI API Key strictly inside Python.

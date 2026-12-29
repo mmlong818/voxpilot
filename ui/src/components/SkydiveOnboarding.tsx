@@ -42,7 +42,6 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
   const [secret, setSecret] = useState<string>("");
   const [keyMsg, setKeyMsg] = useState<string>("");
   const [savingKey, setSavingKey] = useState(false);
-  const [startingBrain, setStartingBrain] = useState(false);
   const [calcExpr, setCalcExpr] = useState<string>(CALC_PRESETS[0]);
   const [triedCalc, setTriedCalc] = useState(false);
 
@@ -74,7 +73,7 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
     try {
       await onSaveKey(vendor, secret.trim());
       setSecret("");
-      setKeyMsg("已加密写入 Windows 凭据管理器（界面不保留明文）");
+      setKeyMsg("已加密存入 Windows 凭据管理器（界面不保留明文）");
       if (runtime.supportsNativeBrain && !brainProcess?.running) {
         await onStartLocalBrain();
       }
@@ -86,20 +85,6 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
     }
   };
 
-  const handleSkipKeyDemo = async () => {
-    if (runtime.supportsNativeBrain && !brainProcess?.running) {
-      setStartingBrain(true);
-      try {
-        await onStartLocalBrain("fake:demo");
-      } catch {
-        // User can still proceed even if local Python is not installed yet.
-      } finally {
-        setStartingBrain(false);
-      }
-    }
-    setStep(3);
-  };
-
   return (
     <section className="sd-onboard-card" aria-label="VoxPilot 首次使用引导">
       {/* Header & 3-step indicator */}
@@ -108,7 +93,7 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
           <span className="sd-onboard-logo">VP</span>
           <div>
             <h1 className="sd-onboard-title">欢迎使用 VoxPilot</h1>
-            <p className="sd-onboard-sub">3 步完成准备，说话或打字即可让 AI 帮你操作电脑</p>
+            <p className="sd-onboard-sub">3 步快速就绪：屏幕上方仅留一个麦克风小钮，点一下开口就能控电脑</p>
           </div>
         </div>
         <button type="button" className="sd-text-btn" onClick={onComplete}>
@@ -118,9 +103,9 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
 
       <div className="sd-step-pills" role="tablist" aria-label="引导步骤">
         {[
-          { id: 1 as const, label: "1. 权限与安全" },
-          { id: 2 as const, label: "2. 模型与密钥" },
-          { id: 3 as const, label: "3. 计算器实战" },
+          { id: 1 as const, label: "1. 极简用法与麦克风" },
+          { id: 2 as const, label: "2. 填入模型密钥" },
+          { id: 3 as const, label: "3. 计算器实战验证" },
         ].map((item) => (
           <button
             key={item.id}
@@ -135,28 +120,32 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
         ))}
       </div>
 
-      {/* Step 1: Permissions & Safety guarantees */}
+      {/* Step 1: Minimal interaction model + essential microphone check */}
       {step === 1 && (
         <div className="sd-onboard-body">
           <div className="sd-onboard-list">
             <div className="sd-onboard-item">
-              <strong>屏幕感知，绝不留存录像</strong>
-              <span>仅在你主动发起指令时读取当前画面，不会保存视频或音频。</span>
+              <strong>🎙️ 顶部只留一个麦克风小钮</strong>
+              <span>点一下即可开始说话（或按 Ctrl+D），识别到的语音和 AI 回复会显示在下方的半透明文字框里。</span>
             </div>
             <div className="sd-onboard-item">
-              <strong>高危操作先暂停，你随时可接管</strong>
-              <span>发邮件、付款、永久删除前都会先暂停等你点确认；你一动鼠标它立刻让路。</span>
+              <strong>🖱️ 右键右下角托盘图标打开设置</strong>
+              <span>顶部不再堆放多余按钮；想调文字框透明度（30%～100%）、切「代操作 / 后台」或升级版本，右键任务栏右下角 VoxPilot 图标（或顶部麦克风）即可。</span>
+            </div>
+            <div className="sd-onboard-item">
+              <strong>🛡️ 高危先问你，随时可急停</strong>
+              <span>发消息、付款、删文件前都会红框暂停等你按 Tab 确认；连按两次 Esc 或你一动鼠标，AI 会立刻停手让路。</span>
             </div>
             <div className="sd-onboard-item">
               <div className="sd-row">
                 <div className="sd-row-label">
-                  <strong>麦克风语音（可选）</strong>
+                  <strong>检测麦克风权限（推荐先测一下）</strong>
                   <span>
                     {micStatus === "ok"
-                      ? "麦克风已就绪，可以直接说话指挥"
+                      ? "麦克风已就绪，完成后点顶部小钮就能直接说话"
                       : micStatus === "denied"
-                        ? "未开启麦克风权限，你依然可以全程打字使用"
-                        : "授权后可按住说话，不授权也能直接打字"}
+                        ? "未获取到麦克风权限，请在 Windows 设置 → 隐私与安全性 → 麦克风 中开启"
+                        : "授权麦克风后，即可一键语音控制电脑"}
                   </span>
                 </div>
                 <button type="button" className="sd-btn-ghost" onClick={() => void handleTestMic()}>
@@ -167,22 +156,22 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
           </div>
 
           <div className="sd-onboard-footer">
-            <span className="sd-muted">任何时候连按两次 Esc 都会立刻停止</span>
+            <span className="sd-muted">任何时候连按两次 Esc 都会立刻急停</span>
             <button type="button" className="sd-btn-primary" onClick={() => setStep(2)}>
-              我知道了，下一步
+              下一步：填入密钥
             </button>
           </div>
         </div>
       )}
 
-      {/* Step 2: Model & API Key (or zero-key Demo mode) */}
+      {/* Step 2: Model & API Key */}
       {step === 2 && (
         <form className="sd-onboard-body" onSubmit={handleSaveAndContinue}>
           <div className="sd-row-col">
             <div className="sd-row-head">
-              <strong>选择你的 AI 模型服务商</strong>
+              <strong>填入模型 API Key（推荐 OpenAI 官方密钥）</strong>
               <span className={hasSavedKey ? "sd-ok" : "sd-muted"}>
-                {hasSavedKey ? "检测到已保存密钥" : "支持任意主流模型"}
+                {hasSavedKey ? "✓ 已检测到本地保存的密钥" : "加密存于本机凭据库"}
               </span>
             </div>
             <div className="sd-inline-group">
@@ -205,49 +194,46 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
                 onChange={(e) => setSecret(e.target.value)}
                 placeholder={
                   runtime.supportsCredentialVault
-                    ? "粘贴 API Key（安全存入 Windows 凭据库）"
-                    : "当前为网页模式，可直接点下方先体验"
+                    ? hasSavedKey
+                      ? "已保存密钥（如需更换可直接粘贴覆盖）"
+                      : "粘贴官方 API Key（例如 sk-...）"
+                    : "当前为网页模式，可直接点下方继续"
                 }
                 disabled={!runtime.supportsCredentialVault}
               />
             </div>
-            {keyMsg && <div className="sd-hint">{keyMsg}</div>}
-          </div>
-
-          <div className="sd-onboard-demo-box">
-            <div className="sd-row-label">
-              <strong>暂时没有 API Key？</strong>
-              <span>没关系，可以先用内置「安全演练模式」体验完整流程，稍后在设置里随时补填。</span>
+            <div className="sd-hint">
+              默认启用 <strong>GPT-6.1 Terra</strong> 看屏控制与 <strong>WebRTC 实时语音</strong>（网络受限时自动回退 WebSocket）；你的密钥仅存于本机 Windows 凭据管理器，绝不上传第三方。
             </div>
-            <button
-              type="button"
-              className="sd-btn-ghost"
-              disabled={startingBrain}
-              onClick={() => void handleSkipKeyDemo()}
-            >
-              {startingBrain ? "正在启动演练大脑…" : "先免密钥体验 →"}
-            </button>
+            {keyMsg && <div className="sd-hint">{keyMsg}</div>}
           </div>
 
           <div className="sd-onboard-footer">
             <button type="button" className="sd-btn-ghost" onClick={() => setStep(1)}>
               上一步
             </button>
-            <button type="submit" className="sd-btn-primary" disabled={savingKey}>
-              {savingKey ? "正在安全保存…" : secret.trim() ? "保存密钥并继续" : "下一步"}
-            </button>
+            <div className="sd-inline-group">
+              {!hasSavedKey && !secret.trim() && (
+                <button type="button" className="sd-text-btn" onClick={() => setStep(3)}>
+                  稍后再填
+                </button>
+              )}
+              <button type="submit" className="sd-btn-primary" disabled={savingKey}>
+                {savingKey ? "正在安全保存…" : secret.trim() ? "保存密钥并下一步" : "下一步：实战验证"}
+              </button>
+            </div>
           </div>
         </form>
       )}
 
-      {/* Step 3: Live Calculator test (end-to-end verification) + 2 shortcuts */}
+      {/* Step 3: Live Calculator end-to-end verification */}
       {step === 3 && (
         <div className="sd-onboard-body">
           <div className="sd-row-col">
             <div className="sd-row-head">
-              <strong>用「计算器」实战验证 AI 看屏与操作</strong>
+              <strong>用「计算器」一键验证看屏与键鼠控制</strong>
               <span className={connection === "connected" ? "sd-ok" : "sd-muted"}>
-                {connection === "connected" ? "内置大脑已连接" : "正在连接内置大脑…"}
+                {connection === "connected" ? "内置大脑已就绪" : "正在连接内置大脑…"}
               </span>
             </div>
 
@@ -303,15 +289,15 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
               </div>
               <span className="sd-calc-hint">
                 {hasSavedKey
-                  ? "点击后会自动打开 Windows 计算器，并由 AI 看屏按键算出结果（完整验证密钥、看屏与键鼠控制）。"
-                  : "当前未配置 API Key，点击将仅打开计算器验证系统控制；返回第 2 步填入 Key 后可体验 AI 自动按键算题。"}
+                  ? "点击后会自动打开 Windows 计算器，并由 AI 看屏按键算出结果；验证通过即说明密钥、看屏与键鼠控制全部正常。"
+                  : "当前尚未配置 API Key，点击将先验证本机秒开计算器；返回第 2 步填入 OpenAI 密钥后即可体验完整语音与看屏操作。"}
               </span>
             </div>
 
             {(triedCalc || isBusy || lastReply) && (
               <div className={`sd-calc-status ${isBusy ? "is-busy" : lastReply ? "is-done" : ""}`}>
                 {isBusy
-                  ? "● AI 正在看屏并操作计算器，请稍候…（随时可按两次 Esc 急停）"
+                  ? "● AI 正在看屏并操作计算器，请稍候…（随时连按两次 Esc 急停）"
                   : lastReply
                     ? `✓ AI 回复：${lastReply}`
                     : "已发送测试指令，正在等待响应…"}
@@ -321,12 +307,16 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
 
           <div className="sd-shortcut-strip">
             <div className="sd-shortcut-item">
-              <kbd className="sd-kbd">Ctrl + Space</kbd>
-              <span>随时呼出 / 隐藏顶部浮条</span>
+              <kbd className="sd-kbd">点顶部麦克风 / Ctrl+D</kbd>
+              <span>开始或停止语音指挥</span>
+            </div>
+            <div className="sd-shortcut-item">
+              <kbd className="sd-kbd">右键托盘图标</kbd>
+              <span>打开设置、调透明度或退出</span>
             </div>
             <div className="sd-shortcut-item">
               <kbd className="sd-kbd">Esc × 2</kbd>
-              <span>1 秒内双击立即急停</span>
+              <span>双击立即急停</span>
             </div>
           </div>
 
@@ -335,7 +325,7 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
               上一步
             </button>
             <button type="button" className="sd-btn-primary" onClick={onComplete}>
-              完成引导，开始使用 VoxPilot
+              完成引导，收起为顶部麦克风
             </button>
           </div>
         </div>

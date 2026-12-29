@@ -39,6 +39,15 @@ export interface OverlaySyncPayload {
 export type ReplyBubbleStyle = "glass" | "dark" | "accent";
 export type ReplyBubbleSize = "normal" | "large";
 
+export const REPLY_OPACITY_STEPS = [30, 40, 50, 60, 70, 80, 90, 100] as const;
+
+export function normalizeReplyOpacity(value: unknown, fallback = 80): number {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  const clamped = Math.max(30, Math.min(100, num));
+  return Math.round(clamped / 10) * 10;
+}
+
 export interface StoredSkydivePrefs {
   customInstructions: string;
   modelSpeed: ModelSpeed;
@@ -47,6 +56,7 @@ export interface StoredSkydivePrefs {
   dockPosition: DockPosition;
   replyStyle: ReplyBubbleStyle;
   replySize: ReplyBubbleSize;
+  replyOpacity: number;
   captureShield: boolean;
   allowedApp: string;
   privacyMaskPasswords: boolean;
@@ -142,6 +152,7 @@ export const DEFAULT_SKYDIVE_PREFS: StoredSkydivePrefs = {
   dockPosition: "center",
   replyStyle: "glass",
   replySize: "normal",
+  replyOpacity: 80,
   captureShield: true,
   allowedApp: "",
   privacyMaskPasswords: true,
@@ -179,6 +190,7 @@ export function loadStoredPrefs(): StoredSkydivePrefs {
       replyStyle:
         parsed.replyStyle === "dark" || parsed.replyStyle === "accent" ? parsed.replyStyle : "glass",
       replySize: parsed.replySize === "large" ? "large" : "normal",
+      replyOpacity: normalizeReplyOpacity(parsed.replyOpacity, 80),
       captureShield: typeof parsed.captureShield === "boolean" ? parsed.captureShield : true,
       allowedApp: typeof parsed.allowedApp === "string" ? parsed.allowedApp.trim().slice(0, 120) : "",
       privacyMaskPasswords:
@@ -251,7 +263,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.31",
+    appVersion: "0.3.32",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -481,12 +493,19 @@ export async function setCompactWindow(compact: boolean): Promise<void> {
   }
 }
 
-export async function setDockHeight(height: number): Promise<void> {
+export async function setDockHeight(height: number, width?: number): Promise<void> {
   const tauri = getTauri();
   if (!tauri) return;
-  const target = Math.max(84, Math.min(420, Math.ceil(height)));
+  const targetH = Math.max(56, Math.min(420, Math.ceil(height)));
+  const targetW =
+    typeof width === "number" && Number.isFinite(width)
+      ? Math.max(96, Math.min(560, Math.ceil(width)))
+      : undefined;
   try {
-    await tauri.invoke<void>("set_dock_height", { height: target });
+    await tauri.invoke<void>("set_dock_height", {
+      height: targetH,
+      ...(targetW !== undefined ? { width: targetW } : {}),
+    });
   } catch {
     // Fallback for older Tauri shells if set_dock_height is unavailable.
   }

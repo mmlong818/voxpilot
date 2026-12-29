@@ -689,7 +689,7 @@ class Session:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             msg = str(exc)
             if "no API key for STT" in msg:
-                friendly = "语音转文字需要配置 Gemini 或 OpenAI 密钥（点右侧 ⚙ 配置），也可以先直接打字或按 Win+H 用系统语音输入。"
+                friendly = "语音转文字需要配置 OpenAI 或 Gemini 密钥（右键右下角托盘图标 → 打开设置即可填写）。"
             else:
                 friendly = "Cannot transcribe or start task"
             await self.emit("error", code="audio", message=friendly)
@@ -1592,7 +1592,7 @@ class Session:
             if self.host_exec:
                 raise DryRunOnly(
                     "当前未配置大模型 API Key，仅支持免模型即时指令（如「向下滚动」「放大」「新建标签」「打开记事本」「打开计算器」）。"
-                    "点右侧 ⚙ → 模型与更新 → 保存 OpenAI 密钥后即可执行任意复杂任务。"
+                    "右键右下角托盘图标 → 打开设置 → 模型与更新 → 保存 OpenAI 密钥后即可执行任意复杂任务。"
                 )
             raise DryRunOnly()
         previous = self.mode

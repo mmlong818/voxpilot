@@ -283,15 +283,42 @@ fn set_compact_window(
     Ok(())
 }
 
+fn dispatch_native_action(win: &tauri::WebviewWindow, action: &str, section: Option<&str>) {
+    let payload = serde_json::json!({
+        "action": action,
+        "section": section,
+    });
+    let script = format!(
+        "window.dispatchEvent(new CustomEvent('voxpilot-native', {{ detail: {} }}));",
+        payload
+    );
+    let _ = win.eval(&script);
+}
+
 #[tauri::command]
-fn set_dock_height(app: tauri::AppHandle, height: f64) -> Result<(), String> {
+fn set_dock_height(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    height: f64,
+    width: Option<f64>,
+) -> Result<(), String> {
     let win = app
         .get_webview_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
-    let clamped_h = height.clamp(CAPSULE_WINDOW_SIZE.1, 420.0).ceil();
+    let clamped_w = width
+        .unwrap_or(CAPSULE_WINDOW_SIZE.0)
+        .clamp(96.0, CAPSULE_WINDOW_SIZE.0)
+        .ceil();
+    let clamped_h = height.clamp(56.0, 420.0).ceil();
     win.set_always_on_top(true).map_err(|e| e.to_string())?;
-    win.set_size(Size::Logical(LogicalSize::new(CAPSULE_WINDOW_SIZE.0, clamped_h)))
+    win.set_size(Size::Logical(LogicalSize::new(clamped_w, clamped_h)))
         .map_err(|e| e.to_string())?;
+    let pos = state
+        .dock_pos
+        .lock()
+        .map(|p| *p)
+        .unwrap_or(DockPosition::Center);
+    let _ = apply_dock_position(&win, pos, clamped_w);
     Ok(())
 }
 
@@ -481,6 +508,9 @@ pub fn run() {
                     let label = shortcut.to_string();
                     if label.eq_ignore_ascii_case(HOTKEY_EMERGENCY_STOP) {
                         let _ = app.emit("voxpilot://emergency-stop", ());
+                        if let Some(win) = app.get_webview_window("main") {
+                            dispatch_native_action(&win, "emergency-stop", None);
+                        }
                     } else if label.eq_ignore_ascii_case(HOTKEY_TOGGLE_DOCK)
                         || label.eq_ignore_ascii_case(HOTKEY_PUSH_TO_TALK)
                     {
@@ -491,6 +521,7 @@ pub fn run() {
                                 let _ = win.show();
                                 let _ = win.set_focus();
                                 let _ = app.emit("voxpilot://toggle-ptt", ());
+                                dispatch_native_action(&win, "toggle-voice", None);
                             }
                         }
                     }
@@ -525,24 +556,75 @@ pub fn run() {
             });
 
             if let Some(win) = app.get_webview_window("main") {
-                let _ = apply_dock_position(&win, DockPosition::Center, CAPSULE_WINDOW_SIZE.0);
+                let init_w = win
+                    .outer_size()
+                    .ok()
+                    .and_then(|s| win.scale_factor().ok().map(|sf| s.width as f64 / sf))
+                    .unwrap_or(160.0);
+                let _ = apply_dock_position(&win, DockPosition::Center, init_w);
             }
             if let Some(overlay) = app.get_webview_window("overlay") {
                 let _ = overlay.set_ignore_cursor_events(true);
             }
             apply_capture_shield(app.handle(), true);
 
-            let toggle_item = MenuItem::with_id(app, "toggle", "唤起 / 隐藏 VoxPilot (Ctrl+Space)", true, None::<&str>)?;
+            let voice_item = MenuItem::with_id(app, "toggle_voice", "开始 / 停止语音 (Ctrl+D)", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "open_settings", "打开设置…", true, None::<&str>)?;
+            let guide_item = MenuItem::with_id(app, "open_guide", "使用指南与新手引导", true, None::<&str>)?;
+            let toggle_item = MenuItem::with_id(app, "toggle", "显示 / 隐藏顶部麦克风 (Ctrl+Space)", true, None::<&str>)?;
             let snap_center = MenuItem::with_id(app, "snap_center", "停靠：顶部居中", true, None::<&str>)?;
             let snap_left = MenuItem::with_id(app, "snap_left", "停靠：顶部左上", true, None::<&str>)?;
             let snap_right = MenuItem::with_id(app, "snap_right", "停靠：顶部右上", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 VoxPilot", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&toggle_item, &snap_center, &snap_left, &snap_right, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &voice_item,
+                    &settings_item,
+                    &guide_item,
+                    &toggle_item,
+                    &snap_center,
+                    &snap_left,
+                    &snap_right,
+                    &quit_item,
+                ],
+            )?;
 
-            let _tray = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("VoxPilot — 语音桌面控制 (Skydive 浮条)")
+                .tooltip("VoxPilot — 语音桌面控制（右键打开设置）");
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder
                 .on_menu_event(|app, event| match event.id.as_ref() {
+                    "toggle_voice" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                            dispatch_native_action(&win, "toggle-voice", None);
+                        }
+                    }
+                    "open_settings" | "open_guide" => {
+                        let section = if event.id.as_ref() == "open_guide" {
+                            "guide"
+                        } else {
+                            "general"
+                        };
+                        if let Some(win) = app.get_webview_window("main") {
+                            let (w, h) = window_size_for(false);
+                            let _ = win.set_always_on_top(true);
+                            let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
+                            let pos = app
+                                .try_state::<DesktopState>()
+                                .and_then(|st| st.dock_pos.lock().ok().map(|p| *p))
+                                .unwrap_or(DockPosition::Center);
+                            let _ = apply_dock_position(&win, pos, w);
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                            dispatch_native_action(&win, "open-settings", Some(section));
+                        }
+                    }
                     "toggle" => {
                         if let Some(win) = app.get_webview_window("main") {
                             if win.is_visible().unwrap_or(false) {
@@ -554,10 +636,10 @@ pub fn run() {
                         }
                     }
                     "snap_center" | "snap_left" | "snap_right" => {
-                        let pos = match event.id.as_ref() {
-                            "snap_left" => DockPosition::Left,
-                            "snap_right" => DockPosition::Right,
-                            _ => DockPosition::Center,
+                        let (pos, label) = match event.id.as_ref() {
+                            "snap_left" => (DockPosition::Left, "left"),
+                            "snap_right" => (DockPosition::Right, "right"),
+                            _ => (DockPosition::Center, "center"),
                         };
                         if let Some(st) = app.try_state::<DesktopState>() {
                             if let Ok(mut guard) = st.dock_pos.lock() {
@@ -565,9 +647,15 @@ pub fn run() {
                             }
                         }
                         if let Some(win) = app.get_webview_window("main") {
-                            let _ = apply_dock_position(&win, pos, CAPSULE_WINDOW_SIZE.0);
+                            let cur_w = win
+                                .outer_size()
+                                .ok()
+                                .and_then(|s| win.scale_factor().ok().map(|sf| s.width as f64 / sf))
+                                .unwrap_or(160.0);
+                            let _ = apply_dock_position(&win, pos, cur_w);
                             let _ = win.show();
                             let _ = win.set_focus();
+                            dispatch_native_action(&win, "snap-position", Some(label));
                         }
                     }
                     "quit" => {

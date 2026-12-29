@@ -4,7 +4,6 @@ import type { ConnectionStatus } from "../protocol/client";
 import type {
   ConfirmRequestData,
   DemoStateData,
-  DockPosition,
   SessionMode,
   TaskProgressData,
 } from "../protocol/types";
@@ -13,16 +12,13 @@ interface SkydiveDockProps {
   connection: ConnectionStatus;
   label: string;
   mode: SessionMode;
-  inputText: string;
   recording: boolean;
   liveOn?: boolean;
   liveReconnecting?: string | null;
-  dockPosition: DockPosition;
   replyStyle?: ReplyBubbleStyle;
   replySize?: ReplyBubbleSize;
+  replyOpacity?: number;
   allowedApp?: string;
-  settingsOpen: boolean;
-  guideOpen?: boolean;
   hasUpdate?: boolean;
   demoState?: DemoStateData | null;
   taskProgress?: TaskProgressData | null;
@@ -30,14 +26,9 @@ interface SkydiveDockProps {
   elevatedRequired?: string | null;
   isElevated?: boolean;
   pendingConfirm: ConfirmRequestData | null;
-  inputRef?: React.RefObject<HTMLInputElement | null>;
-  onInputChange: (value: string) => void;
-  onSubmitText: (reopenOnComplete?: boolean) => void;
   onToggleVoice: () => void;
   onCycleMode: () => void;
   onStop: () => void;
-  onCycleSnap: () => void;
-  onOpenGuide: () => void;
   onToggleSettings: () => void;
   onDismissReply: () => void;
   onClearAllowedApp?: () => void;
@@ -47,53 +38,17 @@ interface SkydiveDockProps {
   onConfirmDecision: (confirmId: string, approved: boolean) => void;
 }
 
-const SPECIAL_MODE_BADGE: Partial<
-  Record<SessionMode, { label: string; title: string; style?: React.CSSProperties }>
-> = {
-  guide: {
-    label: "只指路",
-    title: "当前为「只指路」教学模式（不动鼠标，仅画圈指引）；点击切换模式",
-    style: {
-      border: "1px solid rgba(14, 165, 233, 0.45)",
-      background: "rgba(224, 242, 254, 0.9)",
-      color: "#0369a1",
-    },
-  },
-  background: {
-    label: "后台",
-    title: "当前为「后台」模式（尽量不抢真鼠标）；点击切换模式",
-    style: {
-      border: "1px solid rgba(139, 92, 246, 0.45)",
-      background: "rgba(237, 233, 254, 0.9)",
-      color: "#5b21b6",
-    },
-  },
-  "dry-run": {
-    label: "演练",
-    title: "当前为「演练」模式（只展示不真实点击）；点击切换模式",
-  },
-};
-
-const SNAP_TITLES: Record<DockPosition, string> = {
-  left: "当前停靠：左上（点击切换停靠位置）",
-  center: "当前停靠：顶部居中（点击切换停靠位置）",
-  right: "当前停靠：右上（点击切换停靠位置）",
-};
-
 export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   connection,
   label,
   mode,
-  inputText,
   recording,
   liveOn = false,
   liveReconnecting = null,
-  dockPosition,
   replyStyle = "glass",
   replySize = "normal",
+  replyOpacity = 80,
   allowedApp = "",
-  settingsOpen,
-  guideOpen = false,
   hasUpdate = false,
   demoState = null,
   taskProgress = null,
@@ -101,14 +56,9 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   elevatedRequired = null,
   isElevated = false,
   pendingConfirm,
-  inputRef,
-  onInputChange,
-  onSubmitText,
   onToggleVoice,
   onCycleMode,
   onStop,
-  onCycleSnap,
-  onOpenGuide,
   onToggleSettings,
   onDismissReply,
   onClearAllowedApp,
@@ -164,88 +114,73 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
 
   const lower = label.toLowerCase();
   const isWorking = lower.includes("work") || lower.includes("think") || lower.includes("wait");
-  const showStop = recording || liveOn || Boolean(liveReconnecting) || isWorking || Boolean(pendingConfirm);
-  const specialModeBadge = SPECIAL_MODE_BADGE[mode];
+  const isListening = recording || liveOn;
+  const showStop = isListening || Boolean(liveReconnecting) || isWorking || Boolean(pendingConfirm);
   const isOffline = connection !== "connected";
-
-  const snapBarX = dockPosition === "left" ? 5 : dockPosition === "right" ? 13 : 9;
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inputText.trim()) return;
-    onSubmitText(false);
-  };
+  const opacityAlpha = Math.max(0.3, Math.min(1, Math.round(replyOpacity / 10) / 10));
+  const bubbleOpacityStyle = { "--sd-reply-alpha": opacityAlpha } as React.CSSProperties;
 
   return (
     <div className="sd-dock-stack">
-      {/* Core Skydive Top Floating Pill */}
-      <div className="sd-pill" data-tauri-drag-region>
+      {/* Ultra-minimal Skydive-style Top Floating Microphone Capsule */}
+      <div
+        className={`sd-pill is-minimal ${isListening ? "is-listening" : ""} ${isWorking ? "is-working" : ""}`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onToggleSettings();
+        }}
+      >
         <button
           type="button"
-          className={`sd-icon-btn sd-snap-btn ${isOffline ? "is-offline" : ""}`}
+          className={`sd-mic-orb ${isListening ? "is-listening" : ""} ${isOffline ? "is-offline" : ""}`}
           title={
-            isOffline
-              ? "正在连接内置大脑…（点击可切换停靠位置）"
-              : isWorking
-                ? "AI 正在处理中…（点击可切换停靠位置）"
-                : SNAP_TITLES[dockPosition]
+            isListening
+              ? "点击停止语音（右键打开设置）"
+              : isOffline
+                ? "正在连接内置大脑…（点击开始说话，右键打开设置）"
+                : hasUpdate
+                  ? "点击开始说话（发现新版本，右键托盘图标或此处可打开设置升级）"
+                  : "点击开始语音控制（快捷键 Ctrl+D · 右键打开设置）"
           }
-          aria-label="切换停靠位置"
-          onClick={onCycleSnap}
+          aria-label={isListening ? "停止语音" : "开始语音控制"}
+          onClick={onToggleVoice}
         >
-          {isWorking ? (
-            <span className="sd-spinner" aria-hidden="true" />
+          {isListening ? (
+            <>
+              <span className="sd-waveform" aria-hidden="true">
+                <span className="sd-wave-bar" />
+                <span className="sd-wave-bar" />
+                <span className="sd-wave-bar" />
+                <span className="sd-wave-bar" />
+                <span className="sd-wave-bar" />
+              </span>
+              <span className="sd-mic-label">{liveOn ? "实时看屏" : "聆听中"}</span>
+            </>
+          ) : isWorking ? (
+            <>
+              <span className="sd-spinner is-light" aria-hidden="true" />
+              <span className="sd-mic-label">处理中</span>
+            </>
           ) : (
             <svg
-              className="sd-svg-icon"
+              className="sd-mic-svg"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.9"
+              strokeWidth="2.2"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <rect x="3" y="4.5" width="18" height="15" rx="3" />
-              <line x1={snapBarX} y1="8.5" x2={snapBarX + 6} y2="8.5" strokeWidth="2.4" />
+              <rect x="9" y="2.5" width="6" height="11.5" rx="3" />
+              <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
+              <line x1="12" y1="17" x2="12" y2="21.5" />
             </svg>
           )}
+          {hasUpdate && !isListening && <span className="sd-badge-dot" aria-hidden="true" />}
         </button>
 
-        <form className="sd-input-form" onSubmit={handleSubmit}>
-          <input
-            ref={inputRef}
-            className="sd-input"
-            type="text"
-            value={inputText}
-            onChange={(e) => onInputChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                e.preventDefault();
-                if (inputText.trim()) onSubmitText(true);
-              } else if (e.key === "Escape" && !pendingConfirm) {
-                if (inputText) {
-                  e.preventDefault();
-                  onInputChange("");
-                } else {
-                  e.currentTarget.blur();
-                }
-              }
-            }}
-            placeholder={
-              connection === "connected"
-                ? liveReconnecting
-                  ? `${liveReconnecting}（也可直接输入指令排队）`
-                  : liveOn
-                    ? "正在听你说话… 也可直接打字补充"
-                    : "说话或输入指令，回车执行（Ctrl+回车完成后自动聚焦）…"
-                : "正在连接内置大脑，也可点右侧 ⚙ 查看…"
-            }
-            aria-label="向 VoxPilot 输入指令"
-          />
-        </form>
-
-        {specialModeBadge && (
+        {mode === "background" && (
           <button
             type="button"
             className="sd-key-pill"
@@ -254,12 +189,14 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
               cursor: "pointer",
               fontSize: 11,
               padding: "3px 8px",
-              ...(specialModeBadge.style ?? {}),
+              border: "1px solid rgba(139, 92, 246, 0.45)",
+              background: "rgba(237, 233, 254, 0.9)",
+              color: "#5b21b6",
             }}
-            title={specialModeBadge.title}
+            title="当前为「后台」模式（尽量不抢真鼠标）；点击切回「代操作」"
             onClick={onCycleMode}
           >
-            {specialModeBadge.label}
+            后台
           </button>
         )}
 
@@ -283,44 +220,6 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
           </button>
         )}
 
-        <button
-          type="button"
-          className={`sd-voice-btn ${recording || liveOn ? "is-listening" : ""}`}
-          title={recording || liveOn ? "点击停止语音" : "点击开始语音控制（快捷键 Ctrl+D）"}
-          onClick={onToggleVoice}
-        >
-          {recording || liveOn ? (
-            <>
-              <span className="sd-waveform" aria-hidden="true">
-                <span className="sd-wave-bar" />
-                <span className="sd-wave-bar" />
-                <span className="sd-wave-bar" />
-                <span className="sd-wave-bar" />
-                <span className="sd-wave-bar" />
-              </span>
-              <span>{liveOn ? "实时看屏" : "聆听中"}</span>
-            </>
-          ) : (
-            <>
-              <svg
-                className="sd-svg-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="9" y="2" width="6" height="12" rx="3" />
-                <path d="M5 10a7 7 0 0 0 14 0" />
-                <line x1="12" y1="19" x2="12" y2="22" />
-              </svg>
-              <span>{isWorking ? "插话" : "说话"}</span>
-            </>
-          )}
-        </button>
-
         {showStop && (
           <button
             type="button"
@@ -332,55 +231,6 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
             <span>停止</span>
           </button>
         )}
-
-        <button
-          type="button"
-          className={`sd-icon-btn ${guideOpen ? "is-active" : ""}`}
-          title="使用指南与常用示例"
-          aria-label="使用指南"
-          aria-expanded={guideOpen}
-          onClick={onOpenGuide}
-        >
-          <svg
-            className="sd-svg-icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="9.5" />
-            <path d="M9.4 9.5a2.7 2.7 0 0 1 5.1 1c0 1.7-2.5 2.1-2.5 3.7" />
-            <circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          className={`sd-icon-btn ${settingsOpen && !guideOpen ? "is-active" : ""}`}
-          title={hasUpdate ? "设置（发现新版本可升级）" : "VoxPilot 设置"}
-          aria-label="VoxPilot 设置"
-          aria-expanded={settingsOpen && !guideOpen}
-          onClick={onToggleSettings}
-          style={{ position: "relative" }}
-        >
-          <svg
-            className="sd-svg-icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-          {hasUpdate && <span className="sd-badge-dot" aria-hidden="true" />}
-        </button>
       </div>
 
       {/* Inline Consequential Action Review Pill (Skydive-style safety pause) */}
@@ -472,6 +322,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
       {taskProgress && taskProgress.status !== "done" && !pendingConfirm && !demoState?.recording && (
         <div
           className={`sd-progress-pill ${taskProgress.status === "recovering" ? "is-recovering" : ""}`}
+          style={bubbleOpacityStyle}
           role="status"
           aria-live="polite"
         >
@@ -495,10 +346,11 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
         </div>
       )}
 
-      {/* Fast On-Screen Text Reply Bubble */}
+      {/* Translucent On-Screen Speech & Reply Text Box (30%–100% opacity configurable) */}
       {lastReply && !pendingConfirm && !demoState?.recording && (
         <div
           className={`sd-reply-bubble is-style-${replyStyle} is-size-${replySize}`}
+          style={bubbleOpacityStyle}
           role="status"
           aria-live="polite"
         >

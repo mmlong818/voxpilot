@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { buildPairingUrl } from "../bridge/pairing";
 import {
+  REPLY_OPACITY_STEPS,
   SUPPORTED_VENDORS,
   type AppNoteEntry,
   type BrainProcessStatus,
@@ -46,6 +47,7 @@ interface SkydiveSettingsProps {
   dockPosition: DockPosition;
   replyStyle: ReplyBubbleStyle;
   replySize: ReplyBubbleSize;
+  replyOpacity: number;
   captureShield: boolean;
   theme: "light" | "dark";
   runtime: RuntimeInfo;
@@ -73,6 +75,7 @@ interface SkydiveSettingsProps {
   onDockPositionChange: (pos: DockPosition) => void;
   onReplyStyleChange: (style: ReplyBubbleStyle) => void;
   onReplySizeChange: (size: ReplyBubbleSize) => void;
+  onReplyOpacityChange: (opacity: number) => void;
   onCaptureShieldChange: (enabled: boolean) => void;
   onLaunchCleanBrowser: (url?: string, lockCage?: boolean) => Promise<void>;
   onResetCleanBrowser: () => Promise<void>;
@@ -124,19 +127,9 @@ const MODES: ReadonlyArray<{ id: SessionMode; label: string; desc: string }> = [
     desc: "默认模式：AI 看懂屏幕后直接帮你点击和打字，高危操作前会自动红框暂停等你确认。",
   },
   {
-    id: "guide",
-    label: "只指路",
-    desc: "教学模式：绝不动你的鼠标和键盘，只在屏幕上画圈一步步指给你看怎么点。",
-  },
-  {
     id: "background",
     label: "后台",
     desc: "不抢鼠标模式：优先通过系统控件接口在后台操作，尽量不占用你手里的真鼠标。",
-  },
-  {
-    id: "dry-run",
-    label: "演练",
-    desc: "只规划不执行：仅展示 AI 打算怎么做，不会触发任何真实点击或输入。",
   },
 ];
 
@@ -193,6 +186,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   dockPosition,
   replyStyle,
   replySize,
+  replyOpacity,
   captureShield,
   theme,
   runtime,
@@ -220,6 +214,7 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   onDockPositionChange,
   onReplyStyleChange,
   onReplySizeChange,
+  onReplyOpacityChange,
   onCaptureShieldChange,
   onLaunchCleanBrowser,
   onResetCleanBrowser,
@@ -288,7 +283,6 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
   const [elevating, setElevating] = useState(false);
   const [pairNotice, setPairNotice] = useState("");
   const [providerInput, setProviderInput] = useState("");
-  const [nativeMode, setNativeMode] = useState<"dry-run" | "background">("background");
   const [privateApp, setPrivateApp] = useState("");
   const [keyVendor, setKeyVendor] = useState(SUPPORTED_VENDORS[0].vendor);
   const [keySecret, setKeySecret] = useState("");
@@ -408,12 +402,12 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
           {/* Quick Shortcuts */}
           <div className="sd-guide-shortcuts">
             <div className="sd-guide-shortcut-item">
-              <kbd className="sd-kbd">Ctrl + Space</kbd>
-              <span>呼出或隐藏顶部浮条</span>
+              <kbd className="sd-kbd">顶部麦克风 / Ctrl+D</kbd>
+              <span>点击或按键开始 / 停止语音指挥</span>
             </div>
             <div className="sd-guide-shortcut-item">
-              <kbd className="sd-kbd">Ctrl + D</kbd>
-              <span>说话 / 打字一键切换</span>
+              <kbd className="sd-kbd">右键托盘图标</kbd>
+              <span>打开设置、调透明度或退出</span>
             </div>
             <div className="sd-guide-shortcut-item">
               <kbd className="sd-kbd">Esc × 2</kbd>
@@ -486,11 +480,11 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
             {sandboxMsg && <div className="sd-hint">{sandboxMsg}</div>}
           </div>
 
-          {/* 3 Modes Explained */}
+          {/* 2 Modes Explained */}
           <div className="sd-row-col sd-row-divider">
-            <div className="sd-group-title">三种工作模式怎么选</div>
+            <div className="sd-group-title">两种工作模式怎么选</div>
             <div className="sd-guide-modes">
-              {(["drive", "guide", "background"] as const).map((id) => {
+              {(["drive", "background"] as const).map((id) => {
                 const info = MODES.find((m) => m.id === id)!;
                 const active = preferences.mode === id;
                 return (
@@ -833,15 +827,15 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
 
             <div className="sd-row">
               <div className="sd-row-label">
-                <strong>回复气泡样式</strong>
-                <span>调整屏幕上方文字提示的配色和字体大小</span>
+                <strong>文字显示框样式</strong>
+                <span>调整语音识别与回复文字框的配色和字体大小</span>
               </div>
               <div className="sd-inline-group">
                 <select
                   className="sd-select"
                   value={replyStyle}
                   onChange={(e) => onReplyStyleChange(e.target.value as ReplyBubbleStyle)}
-                  aria-label="气泡配色"
+                  aria-label="文字框配色"
                 >
                   <option value="glass">浅色磨砂</option>
                   <option value="dark">深色高对比</option>
@@ -851,11 +845,56 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                   className="sd-select"
                   value={replySize}
                   onChange={(e) => onReplySizeChange(e.target.value as ReplyBubbleSize)}
-                  aria-label="气泡字号"
+                  aria-label="文字框字号"
                 >
                   <option value="normal">标准字号</option>
                   <option value="large">大字号</option>
                 </select>
+              </div>
+            </div>
+
+            <div className="sd-row-col">
+              <div className="sd-row-head">
+                <strong>文字显示框透明度</strong>
+                <span className="sd-ok">{replyOpacity}%（30% 通透 — 100% 实心）</span>
+              </div>
+              <div className="sd-opacity-wrap">
+                <div className="sd-opacity-slider-row">
+                  <span className="sd-muted">30%</span>
+                  <input
+                    className="sd-opacity-slider"
+                    type="range"
+                    min={30}
+                    max={100}
+                    step={10}
+                    value={replyOpacity}
+                    aria-label="文字显示框透明度"
+                    onChange={(e) => onReplyOpacityChange(Number(e.target.value))}
+                  />
+                  <span className="sd-muted">100%</span>
+                </div>
+                <div className="sd-opacity-steps" role="group" aria-label="透明度快捷档位">
+                  {REPLY_OPACITY_STEPS.map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      className={`sd-opacity-step ${replyOpacity === pct ? "is-active" : ""}`}
+                      onClick={() => onReplyOpacityChange(pct)}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+                <div className="sd-opacity-preview-bg">
+                  <div
+                    className={`sd-reply-bubble is-style-${replyStyle} is-size-${replySize}`}
+                    style={{ "--sd-reply-alpha": replyOpacity / 100 } as React.CSSProperties}
+                  >
+                    <span className="sd-reply-text">
+                      预览效果：听到「打开计算器」，正在为你执行…
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1743,20 +1782,12 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                       </span>
                     </div>
                     <div className="sd-inline-group">
-                      <select
-                        className="sd-select"
-                        value={nativeMode}
-                        onChange={(e) => setNativeMode(e.target.value as "dry-run" | "background")}
-                      >
-                        <option value="background">后台绑定</option>
-                        <option value="dry-run">安全演练</option>
-                      </select>
                       <input
                         className="sd-field"
                         type="text"
                         value={privateApp}
                         onChange={(e) => setPrivateApp(e.target.value)}
-                        placeholder="绑定软件名（如 Chrome）"
+                        placeholder="后台绑定软件名（如 Chrome）"
                       />
                       {nativeAgent?.running ? (
                         <button
@@ -1770,9 +1801,9 @@ export const SkydiveSettings: React.FC<SkydiveSettingsProps> = ({
                         <button
                           type="button"
                           className="sd-btn-ghost"
-                          onClick={() => void onStartNativeAgent(nativeMode, privateApp)}
+                          onClick={() => void onStartNativeAgent("background", privateApp)}
                         >
-                          启动
+                          启动后台引擎
                         </button>
                       )}
                     </div>
