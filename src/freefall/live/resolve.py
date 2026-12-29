@@ -196,6 +196,52 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     return group[i], best
 
 
+_BLANK_AREA_PHRASES: tuple[str, ...] = (
+    "空白处", "空白区", "空白区域", "空白地方", "空白位置",
+    "桌面空白", "空白桌面", "桌面背景", "桌面空地", "壁纸",
+    "empty space", "empty area", "empty desktop", "empty spot",
+    "blank space", "blank area", "blank desktop", "blank spot",
+    "desktop background", "wallpaper",
+)
+_BLANK_AREA_EXCLUSIONS: tuple[str, ...] = (
+    "文档", "表格", "演示", "文件", "按钮", "图标", "标签", "模板", "页面",
+    "button", "icon", "document", "template", "file", "tab", "input", "field",
+)
+_BLANK_AREA_STRONG: tuple[str, ...] = (
+    "桌面空白", "空白桌面", "桌面背景", "桌面空地", "壁纸",
+    "empty desktop", "blank desktop", "desktop background", "wallpaper",
+)
+
+
+def is_blank_area_target(target: str) -> bool:
+    """True when the target refers to an empty/blank desktop or pane area rather than a UI control."""
+    low = (target or "").strip().lower()
+    if not low:
+        return False
+    if any(p in low for p in _BLANK_AREA_STRONG):
+        return True
+    if any(ex in low for ex in _BLANK_AREA_EXCLUSIONS):
+        return False
+    return any(p in low for p in _BLANK_AREA_PHRASES)
+
+
+def _blank_area_fallback_point(frame: Frame) -> tuple[int, int]:
+    """Safe default empty-area point (right-middle desktop, avoiding icons, top dock, and taskbar)."""
+    w = max(1, int(frame.width))
+    h = max(1, int(frame.height))
+    fx = int(w * 0.62)
+    fy = int(h * 0.45)
+    if w >= 160:
+        fx = max(48, min(w - 48, fx))
+    else:
+        fx = max(0, min(w - 1, fx))
+    if h >= 260:
+        fy = max(96, min(h - 84, fy))
+    else:
+        fy = max(0, min(h - 1, fy))
+    return fx, fy
+
+
 class ProviderGrounder:
     """Ask a vision model for one `click X Y` line on the newest frame.
 
@@ -227,16 +273,28 @@ class ProviderGrounder:
                 f"(0 <= X < {frame.width}, 0 <= Y < {frame.height}; origin 0 0 top-left, "
                 f"bottom-right {frame.width - 1} {frame.height - 1}; DO NOT normalize to 0-1000)"
             )
-        prompt = (
-            f"Locate the exact visual center of: {target}.\n"
-            f"Reply with ONLY one line `click X Y` {units}, or `say \"not found\"` if it is not clearly visible."
-        )
-        msgs = [
-            Message(
-                "system",
+        if is_blank_area_target(target):
+            sys_prompt = (
                 "You are a precision GUI visual grounding model. Inspect the attached screenshot carefully "
-                "and output ONLY one exact `click X Y` command line targeting the center of the requested control.",
-            ),
+                "and output ONLY one exact `click X Y` command line targeting a clear, unobstructed blank/empty area "
+                "(away from desktop icons, open windows, top floating dock, and bottom taskbar)."
+            )
+            prompt = (
+                f"Locate an unobstructed blank/empty pixel for: {target}.\n"
+                "Avoid desktop icons, open app windows, the top 90px dock area, and the bottom 72px taskbar.\n"
+                f"Reply with ONLY one line `click X Y` {units}, or `say \"not found\"` if no empty area is visible."
+            )
+        else:
+            sys_prompt = (
+                "You are a precision GUI visual grounding model. Inspect the attached screenshot carefully "
+                "and output ONLY one exact `click X Y` command line targeting the center of the requested control."
+            )
+            prompt = (
+                f"Locate the exact visual center of: {target}.\n"
+                f"Reply with ONLY one line `click X Y` {units}, or `say \"not found\"` if it is not clearly visible."
+            )
+        msgs = [
+            Message("system", sys_prompt),
             Message("user", prompt),
         ]
         text = ""
@@ -325,12 +383,13 @@ class Resolver:
 
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
-        then the grounder."""
+        then the grounder. Blank-area targets skip AX and go straight to vision grounding."""
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
         ax_tries = 0
-        while self.ax_query is not None:
+        blank_area = is_blank_area_target(target)
+        while not blank_area and self.ax_query is not None:
             ax_tries += 1
             try:
                 cands = await self.ax_query()
@@ -353,7 +412,7 @@ class Resolver:
             if time.perf_counter() >= deadline:
                 break
             await asyncio.sleep(0.2)
-        if cands and self.chooser is not None:
+        if not blank_area and cands and self.chooser is not None:
             c = await self._choose(target, cands)
             if c is not None:
                 self.stats["ax_choice"] += 1
@@ -367,5 +426,9 @@ class Resolver:
             if pt:
                 self.stats["grounder"] += 1
                 return Found(pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7)
+        if blank_area and frame is not None:
+            fx, fy = _blank_area_fallback_point(frame)
+            self.stats["grounder"] += 1
+            return Found(fx, fy, target, "blank-fallback", (time.perf_counter() - t0) * 1000, 0.6)
         self.stats["miss"] += 1
         return None

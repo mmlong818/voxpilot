@@ -77,6 +77,7 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.job = None
+        self.active_brain = None
         self.current = None
         self.stopping = False
         self.stopped = set()
@@ -788,7 +789,15 @@ class Session:
                             await self.emit("live.transcript", role="user", text=text.strip()[:400], final=True)
                             await self.live.backend.send_text(text.strip())
                 else:
-                    await self.start(text)
+                    if (
+                        self.host_exec
+                        and self.job
+                        and not self.job.done()
+                        and self.active_brain is not None
+                    ):
+                        await self.steer(text)
+                    else:
+                        await self.start(text)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -1083,6 +1092,7 @@ class Session:
                         await self.emit("ink.draw", shape="circle", params=params, color="#4285ff", ttl_ms=900)
                         result = {"ok": True, "found": True, "ref": ref_key, "label": found.label, "via": found.via}
             elif name == "act":
+                from ..commands import Command, parse_line
                 from ..live.agent import REF
 
                 raw_lines = [str(x).strip() for x in (args.get("lines") or []) if isinstance(x, str) and x.strip()]
@@ -1095,10 +1105,15 @@ class Session:
                 fw = frame.width if frame else None
                 fh = frame.height if frame else None
                 for ln in raw_lines[:12]:
-                    m = REF.search(ln)
-                    if m:
+                    low_head = ln.lstrip().lower()
+                    is_scroll = low_head.startswith("scroll")
+                    resolved_refs = 0
+                    while resolved_refs < 4:
+                        m = REF.search(ln)
+                        if not m:
+                            break
+                        resolved_refs += 1
                         desc = m.group(1) or m.group(2)
-                        is_scroll = ln.lstrip().lower().startswith("scroll")
                         if desc:
                             found = await resolver.find(desc)
                             if found is None:
@@ -1113,8 +1128,20 @@ class Session:
                         else:
                             found = self._webrtc_refs.get(m.group(3))
                             if found is None:
-                                raise ValueError(f"unknown ref {m.group(3)}")
-                            ln = ln[: m.start()] + f"{found.x} {found.y}" + ln[m.end():]
+                                if is_scroll:
+                                    ln = ln[: m.start()] + f"{(fw // 2) if fw else 640} {(fh // 2) if fh else 360}" + ln[m.end():]
+                                else:
+                                    raise ValueError(f"unknown ref {m.group(3)}")
+                            else:
+                                ln = ln[: m.start()] + f"{found.x} {found.y}" + ln[m.end():]
+                    parsed_cmd = parse_line(ln, width=fw, height=fh)
+                    if isinstance(parsed_cmd, Command):
+                        if parsed_cmd.verb == "click" and parsed_cmd.args.get("button") == "right" and low_head.startswith(("right_click", "rightclick")):
+                            cnt = int(parsed_cmd.args.get("count", 1) or 1)
+                            suffix = f" x{cnt}" if cnt > 1 else ""
+                            ln = f"click {parsed_cmd.args['x']} {parsed_cmd.args['y']} right{suffix}"
+                        elif parsed_cmd.verb == "move" and low_head.startswith(("hover", "mouse_move")):
+                            ln = f"move {parsed_cmd.args['x']} {parsed_cmd.args['y']}"
                     resolved_lines.append(ln)
                 out = await self.live_act(resolved_lines)
                 result = {"ok": True, "results": out}
@@ -1124,9 +1151,16 @@ class Session:
                 if op == "stop":
                     await self.stop()
                     result = {"ok": True, "stopped": True}
+                elif op == "steer" and text:
+                    steered = await self.steer(text)
+                    result = {"ok": True, **(steered or {})}
                 elif op == "delegate" and text:
-                    desc = await self.start(text)
-                    result = {"ok": True, "task": desc}
+                    if self.job and not self.job.done() and self.active_brain is not None:
+                        steered = await self.steer(text)
+                        result = {"ok": True, **(steered or {})}
+                    else:
+                        desc = await self.start(text)
+                        result = {"ok": True, "task": desc}
                 elif op == "add" and text:
                     t = self.tasks.add(text)
                     await self.publish_tasks()
@@ -1342,8 +1376,19 @@ class Session:
             except Exception:
                 checkpoint_store = None
 
+        prov = model or get_provider(provider or cfg.provider, provider_cfg)
+        if planning and not guide and self.host_exec and model is None:
+            try:
+                from ..providers.openai_computer_use import supports_native_computer_tool
+                from ..providers.openai_responses import OpenAIResponses
+
+                if isinstance(prov, OpenAIResponses) and supports_native_computer_tool(prov.model, prov.base_url):
+                    prov.computer_use = True
+            except Exception:
+                pass
+
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, provider_cfg),
+            provider=prov,
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -1554,6 +1599,28 @@ class Session:
         if self.stopping or self.job and not self.job.done():
             raise ValueError("busy, stop the active task first")
 
+    async def steer(self, text: str, mode=None, provider=None, decider=None):
+        """Codex-style live mid-task steering: redirect an active task in place, or start one if idle."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            raise ValueError("empty steer text")
+        cleaned_stop = cleaned.rstrip(" .!。！？").lower()
+        if cleaned_stop in {"停", "停止", "停下", "别动", "暂停", "stop", "cancel", "halt"}:
+            await self.stop()
+            await self.live_stop()
+            if self.host_exec:
+                await self.emit("say", text="已立即停止当前操作。")
+            return {"steered": False, "stopped": True}
+        if self.job and not self.job.done() and self.active_brain is not None:
+            self.active_brain.steer(cleaned)
+            if self.host_exec:
+                await self.emit("say", text=f"收到，正在按你的新要求调整：{cleaned[:60]}")
+            return {"steered": True, "task_id": self.current, "state": "active"}
+        desc = await self.start(cleaned, mode=mode, provider=provider, decider=decider)
+        if isinstance(desc, dict):
+            return {"steered": False, **desc}
+        return {"steered": False}
+
     async def start(self, text, mode=None, provider=None, decider=None, key=None):
         cleaned_stop = text.strip().rstrip(" .!。！？").lower()
         if cleaned_stop in {"停", "停止", "停下", "别动", "暂停", "stop", "cancel", "halt"}:
@@ -1724,6 +1791,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         self.stopped.discard(t.id)
         self.current = t.id
+        self.active_brain = b
         self._task_started_mono = time.monotonic()
         self._active_input_revision = self.input_revision
         self.job = asyncio.create_task(self.plan(b, t))
@@ -1873,6 +1941,9 @@ class Session:
             msg = f"执行失败：{detail}" if (self.host_exec and detail) else "Task failed"
             self.tasks.note(msg, t.id)
             await self.emit("error", code="task", message=msg)
+        finally:
+            if self.active_brain is b:
+                self.active_brain = None
         if self.host_exec:
             try:
                 ws_store = self._workspace_store()
@@ -2402,6 +2473,7 @@ class Session:
             self.stopped.add(self.current)
             self.tasks.done(self.current)
             self.current = None
+        self.active_brain = None
         if self._active_schedule_id:
             await self._finish_active_schedule(ok=False, note="已被手动暂停或停止")
         self.stopping = False

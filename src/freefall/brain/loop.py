@@ -31,7 +31,7 @@ from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
-from .prompt import build_context, system_prompt
+from .prompt import build_context, native_computer_system_prompt, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
@@ -350,6 +350,20 @@ class Brain:
         self._interrupt_reason = reason
         self.interrupted.set()
         self._log("interrupt", reason=reason)
+
+    def steer(self, instruction: str) -> None:
+        """Live Codex-style mid-task redirection: inject new guidance and replan immediately."""
+        text = (instruction or "").strip()
+        if not text:
+            return
+        self.transcript.append(text)
+        self.feedback.append(
+            f"LIVE USER STEERING (apply immediately on the latest screenshot, overriding earlier assumptions if conflicting): {text!r}"
+        )
+        if getattr(self, "task", None) and text not in self.task:
+            self.task = f"{self.task}（实时补充：{text}）"
+        self._log("steer", text=text[:300])
+        self.interrupt("user_steer")
 
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
@@ -854,6 +868,7 @@ class Brain:
                 t.feedback_t = request_t
         cursor_px = self._cursor_px(frame)
         a = self.tasks.active()
+        native_cua = bool(getattr(self.provider, "uses_native_computer_tool", False)) and not self.cfg.guide
         context = build_context(
             task=self.task,
             frame=frame,
@@ -873,12 +888,16 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             background=self.cfg.background,
+            native_computer=native_cua,
         )
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
-        prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
-                               guide=self.cfg.guide)
+        if native_cua:
+            prompt = native_computer_system_prompt(background=self.cfg.background)
+        else:
+            prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
+                                   guide=self.cfg.guide)
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -1009,7 +1028,12 @@ class Brain:
             output_tokens=getattr(pt, "output_tokens", None),
         )
         if n_cmds == 0:
-            self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
+            if native_cua:
+                self.feedback.append(
+                    "Your last turn produced no tool calls or completion summary. Call the computer tool (or open_app/close_app) or reply with a short completion summary."
+                )
+            else:
+                self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
         # App-response watchers keep running into the next turn: they only
@@ -1284,7 +1308,9 @@ class Brain:
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
                 self.interrupted.clear()
-                if reason in ("stale_target", "command_error", "needs_replan"):
+                if reason == "user_steer":
+                    self._emit_progress("收到实时插话，正在按新指令调整…", status="running")
+                elif reason in ("stale_target", "command_error", "needs_replan"):
                     self.feedback.append("The screen or command state changed; re-check the latest screenshot and continue.")
                 else:
                     self.print("interrupted: waiting for the user to be idle for 1.5 s")
@@ -1339,6 +1365,9 @@ class Brain:
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self.interrupted.is_set() and self._interrupt_reason == "user_steer":
+                self._done_summary = None
+                continue
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -1395,7 +1424,8 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
-            await self._settle()
+            if not self.interrupted.is_set():
+                await self._settle()
             if self._loop_guard_reason:
                 self.print(f"loop_guard: {self._loop_guard_reason}")
                 self._log(

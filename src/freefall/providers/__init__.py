@@ -14,6 +14,7 @@ __all__ = ["get_provider", "VENDORS", "Provider", "Message", "Frame", "ToolSpec"
 VENDORS: dict[str, str] = {
     "openai": "openai_responses",
     "openai-responses": "openai_responses",
+    "openai-computer-use": "openai_computer_use",
     "openai-realtime": "openai_realtime",
     "realtime": "openai_realtime",
     "anthropic": "anthropic",

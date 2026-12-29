@@ -32,16 +32,25 @@ from .resolve import Found, Resolver
 
 LIVE_PROMPT = f"""You are VoxPilot, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
-Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken/text replies to a few words in the user's language (Chinese if the user speaks Chinese) and never read out coordinates.
+Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken/text replies to a few words in the user's language (Chinese if the user speaks Chinese) and never read out coordinates or mention internal planner/backend terms.
+
+TWO-LAYER DELEGATION & LIVE STEERING RULE (Codex Voice architecture):
+- Fast single-step visible actions (`open`, `close`, `quit`, `scroll`, one obvious visible button click, simple shortcut) -> execute directly with `act`.
+- ANY multi-step desktop workflow (creating/renaming/moving files or folders on Desktop or Explorer, right-click cascading menus like 右键→新建→文本文档, filling multi-field forms, changing app/system settings, cross-app tasks, searching & inspecting details) -> delegate IMMEDIATELY via `task(op="delegate", text="<exact complete user request>")` and reply briefly (e.g. "好的，我来帮你处理。").
+- While a delegated task is running, if the user adds instructions, corrects a name, or changes direction -> call `task(op="steer", text="<user correction>")` immediately so the running agent adapts in place without stopping!
 
 Tools:
 - act(lines): run command lines in order, one per item:
-    click @"target"    double @"target"    move @"target"
-    scroll down        scroll up           scroll down 5      scroll @"area" 0 360
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+r (refresh)
-    press {"ctrl" if sys.platform == "win32" else "cmd"}+a (select all)   press {"ctrl" if sys.platform == "win32" else "cmd"}+c / +v   press pagedown / pageup
-    open "AppName"     close "tab" / "window" / "AppName"     quit "AppName"     wait 300
-  @"target" is a short description of a visible element ("search field", "Search button", "second result"); VoxPilot locates it. A ref from find (@t1) also works. Never write pixel coordinates for clicks.
+    click @"target"         right_click @"target"   double @"target"
+    hover @"target"         move @"target"          drag @"from" @"to"
+    scroll down             scroll up               scroll down 5      scroll @"area" 0 360
+    type "text"             press enter             press {"win+d (show desktop)" if sys.platform == "win32" else "cmd+f3"}
+    press {"ctrl" if sys.platform == "win32" else "cmd"}+r (refresh)     press {"ctrl" if sys.platform == "win32" else "cmd"}+a (select all)   press {"ctrl" if sys.platform == "win32" else "cmd"}+c / +v
+    press f2 (rename)       press escape            press pagedown / pageup
+    open "AppName"          close "tab" / "window" / "AppName"     quit "AppName"     wait 300
+  @"target" is a short description of a visible element ("search field", "Search button", "桌面空白处", "新建", "文本文档"); VoxPilot locates it. A ref from find (@t1) also works. Never write pixel coordinates for clicks.
+  WINDOWS DESKTOP & RIGHT-CLICK MENU RULE:
+    - To create a file/folder on the Desktop (e.g. 在桌面新建 txt 文档 / 文件夹): prefer `task(op="delegate", text="...")`. If doing it directly with `act`: (1) if windows cover the desktop, call `act(["press {"win+d" if sys.platform == "win32" else "cmd+f3"}"])` and wait for the fresh frame; (2) call `act(["right_click @\\"桌面空白处\\""])` and stop that call so the context menu appears; (3) call `act(["hover @\\"新建\\"", "wait 350"])` to expand the cascading submenu; (4) call `act(["click @\\"文本文档\\""])`, then `type "name"` and `press enter`.
   SCROLL vs PAGE-TURN RULE (STRICT — applies to PDFs, docs, and webpages):
     - 滚动（向下滚动 / 往下滚 / 向下翻 / 向下滑 / scroll down — WITHOUT '页'/'page'）-> ALWAYS use mouse wheel `scroll down` / `scroll up` (3 wheel clicks ≈ 1/3 screen, never skips the bottom half of a PDF page!), or `scroll down 1` / `scroll up 1` for 滚一格 / 滚一点. NEVER emit `press pagedown` / `press pageup` unless the user explicitly says 翻页 / 下一页 / 上一页 / page down / page up!
     - 翻页（向下翻页 / 往下翻页 / 下一页 / 向上翻页 / 上一页 / page down / page up）-> use `press pagedown` / `press pageup` to jump a full page.
@@ -56,16 +65,19 @@ Tools:
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
-- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+- task(op, text):
+    * op "delegate": hand any multi-step desktop or cross-app job to the visual execution agent (runs while you keep talking; auto-steers if a task is already active; notifies you when finished).
+    * op "steer": redirect or refine an active running task live without stopping it.
+    * op "add": save a task for later; op "status": list tasks; op "stop": stop the active task.
 
-If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction immediately. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
 
 TOOLS = [
     ToolSpec(
         "act",
-        "Run Freefall command lines in order (click @\"target\", type \"text\", press KEY, scroll, wait). Use @\"description\" or a find ref instead of coordinates.",
+        "Run VoxPilot command lines in order (click @\"target\", right_click @\"target\", double @\"target\", hover @\"target\", drag @\"from\" @\"to\", type \"text\", press KEY, scroll, open, close, quit, wait). Use @\"description\" or a find ref instead of coordinates.",
         {
             "type": "object",
             "properties": {
@@ -80,7 +92,7 @@ TOOLS = [
     ),
     ToolSpec(
         "find",
-        "Locate a visible UI element by description. Returns a ref (t1, t2...) for act, or found=false.",
+        "Locate a visible UI element or blank area by description. Returns a ref (t1, t2...) for act, or found=false.",
         {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
     ),
     ToolSpec(
@@ -95,11 +107,11 @@ TOOLS = [
     ),
     ToolSpec(
         "task",
-        "Task list and delegation. op: delegate (planner runs a long job in the background), add, status, stop.",
+        "Multi-step task delegation and live steering. op: delegate (run multi-step desktop workflow), steer (redirect active task live), add, status, stop.",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["delegate", "add", "status", "stop"]},
+                "op": {"type": "string", "enum": ["delegate", "steer", "add", "status", "stop"]},
                 "text": {"type": "string"},
             },
             "required": ["op"],
@@ -558,17 +570,24 @@ class LiveAgent:
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
-        """Replace @"target" / @tN with coordinates. Returns (line, error)."""
-        m = REF.search(line)
-        if m:
+        """Replace all @"target" / @tN refs on a line with coordinates. Returns (line, error)."""
+        had_ref = False
+        if REF.search(line):
             cap = getattr(self.s, "capture", None)
             if cap is not None and hasattr(cap, "refresh_display_now"):
                 await asyncio.to_thread(cap.refresh_display_now)
         frame = self.s.ring.newest()
         fw = frame.width if frame else None
         fh = frame.height if frame else None
-        is_scroll = line.lstrip().lower().startswith("scroll")
-        if m:
+        low_head = line.lstrip().lower()
+        is_scroll = low_head.startswith("scroll")
+        resolved_count = 0
+        while resolved_count < 4:
+            m = REF.search(line)
+            if not m:
+                break
+            had_ref = True
+            resolved_count += 1
             desc = m.group(1) or m.group(2)
             if desc:
                 f = await self.resolver.find(desc)
@@ -610,11 +629,17 @@ class LiveAgent:
             if 1 <= abs(dy) <= 20:
                 dy = max(-3600, min(3600, dy * 120))
             return f"scroll {p.args['x']} {p.args['y']} {dx} {dy}", None
-        if not m and p.verb in POINTER:
+        if not had_ref and p.verb in POINTER:
             x, y = p.args.get("x", p.args.get("x1")), p.args.get("y", p.args.get("y1"))
             near = any(abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
             if not near:
                 return None, f"{line!r}: use @\"description\" or a find ref, not raw coordinates"
+        if p.verb == "click" and p.args.get("button") == "right" and low_head.startswith(("right_click", "rightclick")):
+            cnt = int(p.args.get("count", 1) or 1)
+            suffix = f" x{cnt}" if cnt > 1 else ""
+            return f"click {p.args['x']} {p.args['y']} right{suffix}", None
+        if p.verb == "move" and low_head.startswith(("hover", "mouse_move")):
+            return f"move {p.args['x']} {p.args['y']}", None
         return line, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
@@ -692,17 +717,44 @@ class LiveAgent:
 
     async def tool_task(self, op: str = "status", text: str = "") -> dict:
         s = self.s
+        op = (op or "status").strip().lower()
+        if op == "steer":
+            if not text.strip():
+                return {"ok": False, "error": "steer needs text"}
+            try:
+                res = await s.steer(text)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            if res and not res.get("steered") and res.get("task_id"):
+                watcher = asyncio.create_task(self._watch_delegate(res["task_id"]))
+                self.tasks.add(watcher)
+                watcher.add_done_callback(self.tasks.discard)
+            return {
+                "ok": True,
+                **(res or {}),
+                "note": "updated the active task live" if (res and res.get("steered")) else "started a new background task",
+            }
         if op == "delegate":
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
+            # Codex-style seamless steering: if a delegated task is already active,
+            # steer it in place instead of failing with "busy".
+            if getattr(s, "job", None) and not s.job.done() and hasattr(s, "steer"):
+                try:
+                    res = await s.steer(text)
+                    return {"ok": True, **(res or {}), "note": "steered the active task live with your new instruction"}
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
             try:
                 t = await s.start(text)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            if not t:
+                return {"ok": True, "note": "handled"}
             watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
             self.tasks.add(watcher)
             watcher.add_done_callback(self.tasks.discard)
-            return {"ok": True, "task_id": t["task_id"], "state": t["state"], "note": "the planner is working; you will get a note when it ends"}
+            return {"ok": True, "task_id": t["task_id"], "state": t["state"], "note": "the visual agent is working; you will get a note when it ends"}
         if op == "add":
             t = s.tasks.add(text)
             await s.publish_tasks()
@@ -718,7 +770,7 @@ class LiveAgent:
             await asyncio.gather(job, return_exceptions=True)
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
-        await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
+        await self.backend.send_text(f"[VoxPilot note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:

@@ -2,6 +2,18 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.34] — 2026-12-29 (Native OpenAI `computer` Tool for GPT-6.1 Terra, Codex-Style Two-Layer Delegation & Live Mid-Task `Steer`, Full Desktop Right-Click/Hover/Drag & Blank-Area Grounding)
+- **Live Desktop Action Primitives & Blank-Area Grounding (`live/agent.py`, `live/resolve.py`, `brain/prompt.py`, `server/session.py`)**:
+  - Exposed full Windows desktop mouse/keyboard primitives to Live voice mode (`right_click @"target"`, `hover @"target"`, `drag @"from" @"to"`, `press win+d`, `press f2`) with explicit Windows desktop right-click cascading menu guidance (`Win+D` → right-click empty desktop → hover `新建` → click `文本文档` → type filename + Enter).
+  - Upgraded `_resolve_line()` and WebRTC `handle_live_tool_call()` to resolve multiple `@"..."` / `@tN` references on one line (supporting `drag @"A" @"B"`) and canonicalize `right_click` / `hover` wire commands.
+  - Added `is_blank_area_target()` and unobstructed blank-area visual grounding in `Resolver` / `ProviderGrounder`, skipping UIA control lookups for empty desktop/wallpaper targets (while excluding real UI controls like `空白文档` or Explorer's `桌面` sidebar item) and providing a safe fallback away from icons, top dock, and bottom taskbar.
+- **Codex-Style Two-Layer Voice Architecture & Live Mid-Task `Steer` (`brain/loop.py`, `server/session.py`, `live/agent.py`)**:
+  - Adopted OpenAI Codex Voice's two-layer split: realtime voice handles fast single-step visible actions directly while auto-delegating multi-step desktop workflows (file creation, cascading menus, forms, settings, cross-app tasks) to `GPT-6.1 Terra`.
+  - Added `Brain.steer()` and `Session.steer()` so spoken or typed mid-task corrections inject `LIVE USER STEERING` feedback and immediately re-plan on the latest screenshot without stopping or waiting for manual idle; wired `task(op="steer")` and made `task(op="delegate")` seamlessly auto-steer when a task is already active.
+- **OpenAI Responses API Native `computer` Tool (`providers/openai_computer_use.py`, `providers/openai_responses.py`, `providers/__init__.py`, `brain/prompt.py`, `server/session.py`)**:
+  - Added `openai_computer_use.py` translating OpenAI GA `computer_call` actions (`click` left/right/middle/back/forward + modifier keys, `double_click`, `triple_click`, `move`, multi-waypoint `drag`, `scroll`, `type`, `keypress`, `wait`, `screenshot`), `pending_safety_checks` interception, and hybrid `open_app` / `close_app` function tools directly into VoxPilot's SafetyGate + Win32 execution pipeline.
+  - Auto-enabled native `computer` tool for `GPT-6.1 Terra` / `GPT-6.2 Sol` / `GPT-6.3 Astra` / `GPT-5.4+` on official `api.openai.com` desktop planning runs (plus explicit `openai-computer-use:<model>` spec) with automatic HTTP 400/404 fallback that swaps back to text-command mode transparently if an account or proxy does not support `type: "computer"`.
+
 ## [v0.3.33] — 2026-12-29 (Precision Click Grounding, Simplified Chinese STT Lock, Reliable App Closing, 4K/Ultrawide Adaptive Scaling & Multi-Monitor Inventory)
 - **Precision Visual Grounding & Click Accuracy Fixes (`live/resolve.py`, `providers/openai_responses.py`, `brain/prompt.py`, `act/ax.py`, `server/session.py`, `server/dispatch.py`, `ui/src/App.tsx`, `ui/src/state/sessionReducer.ts`)**:
   - Blocked offline `LocalDecider` from acting as `Resolver.chooser` and filtered full-window container roles (`AXDocument`, `AXPane`, `AXWindow`) so Electron/CEF apps like NetEase Cloud Music no longer hijack clicks to window center instead of calling the vision grounder.
