@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, State, WindowEvent};
+use tauri::{
+    Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Position, Size, State,
+    WindowEvent,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use voxpilot_desktop_core::agent::{NativeAgentConfig, NativeAgentManager, NativeAgentStatus};
 use voxpilot_desktop_core::brain::{
