@@ -2004,6 +2004,7 @@ class Session:
         from ..routines import RoutineStore
 
         try:
+            await self.label("Working")
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
                 b = self.brain(decider=decider, model=NoModel())
@@ -2446,6 +2447,11 @@ class Session:
             return ["denied: " + DryRunOnly.MESSAGE]
         await self.fresh()
         self._active_input_revision = self.input_revision
+        was_listening = self.status != "Working"
+        await self.label("Working")
+        if self.host_exec and was_listening:
+            # Give Tauri WebView/Rust a brief tick to flip WS_EX_TRANSPARENT before SendInput clicks.
+            await asyncio.sleep(0.025)
         try:
             return await self.brain().raw(lines)
         finally:

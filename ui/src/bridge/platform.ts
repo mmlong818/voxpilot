@@ -269,7 +269,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.34",
+    appVersion: "0.3.35",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -496,6 +496,33 @@ export async function setCompactWindow(compact: boolean): Promise<void> {
     await tauri.invoke<void>("set_compact_window", { compact });
   } catch {
     // Non-fatal on web or unsupported window managers.
+  }
+}
+
+export interface DockHitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DockPassThroughConfig {
+  expanded: boolean;
+  forcePassThrough: boolean;
+  rects: DockHitRect[];
+}
+
+export async function setDockPassThrough(config: DockPassThroughConfig): Promise<boolean> {
+  const tauri = getTauri();
+  if (!tauri) return false;
+  try {
+    return await tauri.invoke<boolean>("set_dock_pass_through", {
+      expanded: config.expanded,
+      forcePassThrough: config.forcePassThrough,
+      rects: config.rects,
+    });
+  } catch {
+    return false;
   }
 }
 

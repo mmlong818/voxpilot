@@ -54,6 +54,69 @@ pub fn dock_window_position(
     (x.round(), (monitor_y + DOCK_TOP_MARGIN).round())
 }
 
+/// Interactive region inside the floating dock window in WebView logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HitRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Small logical-pixel cushion around interactive pills so fast cursor approach catches clicks cleanly.
+pub const HIT_RECT_PADDING_PX: f64 = 3.0;
+
+/// Decide whether the floating dock window should ignore OS cursor events (click-through)
+/// for the given physical virtual-screen cursor coordinate and window inner origin.
+#[allow(clippy::too_many_arguments)]
+pub fn should_ignore_cursor(
+    cursor_phys_x: f64,
+    cursor_phys_y: f64,
+    win_phys_x: f64,
+    win_phys_y: f64,
+    scale_factor: f64,
+    expanded: bool,
+    force_pass_through: bool,
+    interactive_rects: &[HitRect],
+) -> bool {
+    // Full settings / onboarding window must always remain interactive.
+    if expanded {
+        return false;
+    }
+    // During automated desktop execution, make the entire floating dock 100% click-through
+    // so neither AI injected clicks nor user clicks are blocked by the overlay window.
+    if force_pass_through {
+        return true;
+    }
+    let scale = if scale_factor.is_finite() && scale_factor > 0.05 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let lx = (cursor_phys_x - win_phys_x) / scale;
+    let ly = (cursor_phys_y - win_phys_y) / scale;
+    if !lx.is_finite() || !ly.is_finite() {
+        return false;
+    }
+    let hit = interactive_rects.iter().any(|r| {
+        if !r.x.is_finite()
+            || !r.y.is_finite()
+            || !r.width.is_finite()
+            || !r.height.is_finite()
+            || r.width <= 0.0
+            || r.height <= 0.0
+        {
+            return false;
+        }
+        lx >= r.x - HIT_RECT_PADDING_PX
+            && lx <= r.x + r.width + HIT_RECT_PADDING_PX
+            && ly >= r.y - HIT_RECT_PADDING_PX
+            && ly <= r.y + r.height + HIT_RECT_PADDING_PX
+    });
+    !hit
+}
+
 #[cfg(target_os = "windows")]
 pub fn is_process_elevated() -> bool {
     use std::ffi::c_void;
@@ -518,5 +581,39 @@ mod tests {
         assert!(validate_safe_open_path(r"C:\Users\Me\Documents\VoxPilot\Recordings\bad.exe", &roots).is_err());
         assert!(validate_safe_open_path(r"C:\Users\Me\Documents\VoxPilot\..\secret.txt", &roots).is_err());
         assert!(validate_safe_open_path(r"C:\Windows\System32\cmd.exe", &roots).is_err());
+    }
+
+    #[test]
+    fn dock_click_through_hit_test_handles_dpi_margins_and_autorun() {
+        // Window is 480x180 logical px placed at top-center on a 150% DPI monitor (physical x=960, y=24).
+        // Only the small top mic orb (210..270, 6..52) is interactive; left/right wings and the
+        // reply text box below (y=60..170) are NOT in interactive_rects.
+        let mic_orb = HitRect {
+            x: 210.0,
+            y: 6.0,
+            width: 60.0,
+            height: 46.0,
+        };
+        let rects = [mic_orb];
+
+        // 1. Cursor directly on the mic orb (logical 240, 28 -> physical 960 + 360 = 1320, 24 + 42 = 66): clickable!
+        assert!(!should_ignore_cursor(1320.0, 66.0, 960.0, 24.0, 1.5, false, false, &rects));
+
+        // 2. Cursor in transparent left wing next to mic orb (logical 40, 28): click-through!
+        assert!(should_ignore_cursor(1020.0, 66.0, 960.0, 24.0, 1.5, false, false, &rects));
+
+        // 3. Cursor over the reply text box below the mic orb (logical 240, 110): click-through!
+        assert!(should_ignore_cursor(1320.0, 189.0, 960.0, 24.0, 1.5, false, false, &rects));
+
+        // 4. During automated run (force_pass_through=true): EVEN directly on mic orb -> click-through!
+        assert!(should_ignore_cursor(1320.0, 66.0, 960.0, 24.0, 1.5, false, true, &rects));
+
+        // 5. Settings / Onboarding open (expanded=true): ALWAYS interactive everywhere!
+        assert!(!should_ignore_cursor(1020.0, 189.0, 960.0, 24.0, 1.5, true, true, &[]));
+
+        // 6. Negative secondary monitor origin (left monitor at physical x = -1200, scale 2.0):
+        // logical (240, 28) -> physical (-1200 + 480 = -720, 16 + 56 = 72)
+        assert!(!should_ignore_cursor(-720.0, 72.0, -1200.0, 16.0, 2.0, false, false, &rects));
+        assert!(should_ignore_cursor(-1150.0, 72.0, -1200.0, 16.0, 2.0, false, false, &rects));
     }
 }

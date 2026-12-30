@@ -2,6 +2,15 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.35] — 2026-12-30 (Native Windows Mouse Click-Through for Floating Dock Margins, Reply Text Box & Full Auto-Run Pass-Through)
+- **OS-Level Region & Auto-Run Mouse Click-Through (`desktop/crates/voxpilot-desktop-core/src/lib.rs`, `desktop/src-tauri/src/lib.rs`)**:
+  - Added `HitRect` and `should_ignore_cursor()` with PerMonitorV2 DPI scaling and negative multi-monitor coordinate support.
+  - Added `set_dock_pass_through` Tauri command and a low-overhead 20ms Win32 `GetCursorPos` hit-test loop that toggles `WS_EX_TRANSPARENT` (`set_ignore_cursor_events`) only on boundary crossings: transparent margins around the top microphone orb and the entire reply text box below are 100% mouse click-through at all times, while Settings/Onboarding remain fully interactive.
+  - During automated execution (`force_pass_through: true`), the entire floating dock (including the mic capsule and progress/reply cards) becomes 100% mouse click-through so neither AI `SendInput` clicks nor user clicks are blocked by VoxPilot's own window.
+- **UI Interactive Hit-Zones & Brain Working State Sync (`ui/src/App.tsx`, `ui/src/components/SkydiveDock.tsx`, `ui/src/bridge/platform.ts`, `ui/src/styles/app.css`, `src/freefall/server/session.py`)**:
+  - Marked only truly interactive dock controls (`data-vox-interactive="true"`) while making `.sd-reply-bubble` and `.sd-progress-pill` click-through on desktop transparent mode, hiding redundant close icons, and auto-fading idle reply text after 14 seconds.
+  - Emitted `computer.label.updated(label="Working")` in `Session.live_act` and `Session.run_routine` so single-step Live clicks and local routine replays also engage full pass-through automatically.
+
 ## [v0.3.34] — 2026-12-29 (Native OpenAI `computer` Tool for GPT-6.1 Terra, Codex-Style Two-Layer Delegation & Live Mid-Task `Steer`, Full Desktop Right-Click/Hover/Drag & Blank-Area Grounding)
 - **Live Desktop Action Primitives & Blank-Area Grounding (`live/agent.py`, `live/resolve.py`, `brain/prompt.py`, `server/session.py`)**:
   - Exposed full Windows desktop mouse/keyboard primitives to Live voice mode (`right_click @"target"`, `hover @"target"`, `drag @"from" @"to"`, `press win+d`, `press f2`) with explicit Windows desktop right-click cascading menu guidance (`Win+D` → right-click empty desktop → hover `新建` → click `文本文档` → type filename + Enter).

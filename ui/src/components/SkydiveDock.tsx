@@ -25,6 +25,8 @@ interface SkydiveDockProps {
   lastReply: string | null;
   elevatedRequired?: string | null;
   isElevated?: boolean;
+  isDesktopTransparent?: boolean;
+  passThrough?: boolean;
   pendingConfirm: ConfirmRequestData | null;
   onToggleVoice: () => void;
   onCycleMode: () => void;
@@ -55,6 +57,8 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   lastReply,
   elevatedRequired = null,
   isElevated = false,
+  isDesktopTransparent = false,
+  passThrough = false,
   pendingConfirm,
   onToggleVoice,
   onCycleMode,
@@ -113,7 +117,11 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   }, [pendingConfirm, confirmReady, onConfirmDecision]);
 
   const lower = label.toLowerCase();
-  const isWorking = lower.includes("work") || lower.includes("think") || lower.includes("wait");
+  const isWorking =
+    lower.includes("work") ||
+    lower.includes("think") ||
+    lower.includes("wait") ||
+    lower.includes("act");
   const isListening = recording || liveOn;
   const showStop = isListening || Boolean(liveReconnecting) || isWorking || Boolean(pendingConfirm);
   const isOffline = connection !== "connected";
@@ -121,10 +129,11 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
   const bubbleOpacityStyle = { "--sd-reply-alpha": opacityAlpha } as React.CSSProperties;
 
   return (
-    <div className="sd-dock-stack">
+    <div className={`sd-dock-stack ${passThrough ? "is-pass-through" : ""}`}>
       {/* Ultra-minimal Skydive-style Top Floating Microphone Capsule */}
       <div
         className={`sd-pill is-minimal ${isListening ? "is-listening" : ""} ${isWorking ? "is-working" : ""}`}
+        data-vox-interactive={passThrough ? undefined : "true"}
         onContextMenu={(e) => {
           e.preventDefault();
           onToggleSettings();
@@ -159,7 +168,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
           ) : isWorking ? (
             <>
               <span className="sd-spinner is-light" aria-hidden="true" />
-              <span className="sd-mic-label">处理中</span>
+              <span className="sd-mic-label">执行中</span>
             </>
           ) : (
             <svg
@@ -220,7 +229,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
           </button>
         )}
 
-        {showStop && (
+        {showStop && !passThrough && (
           <button
             type="button"
             className="sd-stop-btn"
@@ -235,7 +244,12 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
 
       {/* Inline Consequential Action Review Pill (Skydive-style safety pause) */}
       {pendingConfirm && (
-        <div className="sd-review-card" role="alertdialog" aria-modal="false">
+        <div
+          className="sd-review-card"
+          data-vox-interactive="true"
+          role="alertdialog"
+          aria-modal="false"
+        >
           <div className="sd-review-head">
             <div className="sd-review-title-wrap">
               <span className="sd-badge-warn">暂停审核</span>
@@ -272,7 +286,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
       {/* Live Voice Auto-Reconnect Status Banner (Skydive-style SessionRecovery) */}
       {liveReconnecting && !pendingConfirm && !demoState?.recording && (
         <div
-          className="sd-progress-pill is-recovering"
+          className={`sd-progress-pill is-recovering ${isDesktopTransparent ? "is-click-through" : ""}`}
           role="status"
           aria-live="polite"
           style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}
@@ -281,6 +295,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
           <button
             type="button"
             className="sd-btn-ghost"
+            data-vox-interactive={passThrough ? undefined : "true"}
             style={{ fontSize: 11, padding: "2px 8px", flexShrink: 0 }}
             onClick={onStop}
           >
@@ -291,7 +306,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
 
       {/* Live Watch-Me-Do Demonstration Recording Bar */}
       {demoState?.recording && !pendingConfirm && (
-        <div className="sd-demo-bar" role="status" aria-live="polite">
+        <div className="sd-demo-bar" data-vox-interactive="true" role="status" aria-live="polite">
           <div className="sd-demo-bar-text">
             <span className="sd-demo-pulse" aria-hidden="true" />
             <strong>
@@ -318,10 +333,10 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
         </div>
       )}
 
-      {/* Multi-Step Task Live Progress & Auto Self-Recovery Pill */}
+      {/* Multi-Step Task Live Progress & Auto Self-Recovery Pill (100% click-through on desktop) */}
       {taskProgress && taskProgress.status !== "done" && !pendingConfirm && !demoState?.recording && (
         <div
-          className={`sd-progress-pill ${taskProgress.status === "recovering" ? "is-recovering" : ""}`}
+          className={`sd-progress-pill ${taskProgress.status === "recovering" ? "is-recovering" : ""} ${isDesktopTransparent ? "is-click-through" : ""}`}
           style={bubbleOpacityStyle}
           role="status"
           aria-live="polite"
@@ -346,10 +361,10 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
         </div>
       )}
 
-      {/* Translucent On-Screen Speech & Reply Text Box (30%–100% opacity configurable) */}
+      {/* Translucent On-Screen Speech & Reply Text Box (100% click-through on desktop) */}
       {lastReply && !pendingConfirm && !demoState?.recording && (
         <div
-          className={`sd-reply-bubble is-style-${replyStyle} is-size-${replySize}`}
+          className={`sd-reply-bubble is-style-${replyStyle} is-size-${replySize} ${isDesktopTransparent ? "is-click-through" : ""}`}
           style={bubbleOpacityStyle}
           role="status"
           aria-live="polite"
@@ -359,6 +374,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
             <button
               type="button"
               className="sd-btn-primary"
+              data-vox-interactive={passThrough ? undefined : "true"}
               style={{ fontSize: 11, padding: "3px 9px", flexShrink: 0 }}
               title="当前目标窗口以管理员权限运行，点击触发 UAC 提权重启 VoxPilot"
               onClick={() => void onRelaunchAdmin()}
@@ -366,14 +382,16 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
               以管理员身份重启
             </button>
           )}
-          <button
-            type="button"
-            className="sd-reply-close"
-            aria-label="关闭提示"
-            onClick={onDismissReply}
-          >
-            ✕
-          </button>
+          {!isDesktopTransparent && (
+            <button
+              type="button"
+              className="sd-reply-close"
+              aria-label="关闭提示"
+              onClick={onDismissReply}
+            >
+              ✕
+            </button>
+          )}
         </div>
       )}
     </div>

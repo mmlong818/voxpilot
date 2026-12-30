@@ -81,6 +81,13 @@ html[data-transparent="true"] #root {
 .sd-shell.is-desktop-transparent {
   min-height: 0;
   padding: 6px;
+  pointer-events: none;
+}
+
+.sd-shell.is-desktop-transparent [data-vox-interactive="true"],
+.sd-shell.is-desktop-transparent .sd-settings-card,
+.sd-shell.is-desktop-transparent .sd-onboard-card {
+  pointer-events: auto;
 }
 
 /* Floating dock anchor */
@@ -112,6 +119,28 @@ html[data-transparent="true"] #root {
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  transition: opacity 160ms ease;
+}
+
+.sd-dock-stack.is-pass-through,
+.sd-dock-stack.is-pass-through * {
+  pointer-events: none !important;
+  user-select: none;
+}
+
+.sd-dock-stack.is-pass-through {
+  opacity: 0.72;
+}
+
+.sd-reply-bubble.is-click-through,
+.sd-progress-pill.is-click-through {
+  pointer-events: none;
+  user-select: none;
+}
+
+.sd-reply-bubble.is-click-through [data-vox-interactive="true"],
+.sd-progress-pill.is-click-through [data-vox-interactive="true"] {
+  pointer-events: auto;
 }
 
 .sd-dock-anchor.pos-left .sd-dock-stack {

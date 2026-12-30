@@ -32,6 +32,7 @@ import {
   setCaptureShield,
   setCompactWindow,
   setDockHeight,
+  setDockPassThrough,
   setOnboardingCompleted,
   snapDockPosition,
   startLocalBrain,
@@ -41,6 +42,7 @@ import {
   syncOverlayWindow,
   type AppNoteEntry,
   type BrainProcessStatus,
+  type DockHitRect,
   type NativeAgentStatus,
   type OverlaySyncPayload,
   type ReplyBubbleSize,
@@ -196,7 +198,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.34",
+    appVersion: "0.3.35",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -306,16 +308,37 @@ export const App: React.FC = () => {
 
   const dockAnchorRef = useRef<HTMLDivElement | null>(null);
   const lastDockSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const lastPassThroughSigRef = useRef<string>("");
 
-  // Keep Tauri floating dock expanded for Onboarding / Settings, and dynamically auto-fit
-  // BOTH width and height in compact mode: shrinks down to the tiny single mic orb when idle
-  // (never blocking browser tabs!) and expands smoothly whenever text/cards appear below.
+  const isDesktopTransparent = runtime.platform === "desktop-tauri";
+  const lowerLabel = state.label.toLowerCase();
+  const isAutoRunning =
+    lowerLabel.includes("work") ||
+    lowerLabel.includes("think") ||
+    lowerLabel.includes("act") ||
+    Boolean(state.taskProgress && state.taskProgress.status !== "done");
+  const dockForcePassThrough =
+    isDesktopTransparent &&
+    !onboardingOpen &&
+    !settingsOpen &&
+    !state.pendingConfirm &&
+    !state.demoState?.recording &&
+    isAutoRunning;
+
+  // Keep Tauri floating dock expanded for Onboarding / Settings, dynamically auto-fit bounds
+  // in compact mode, and report exact interactive DOM rects so transparent margins + reply text
+  // box are 100% OS-level click-through (and the entire dock passes clicks through while running).
   useEffect(() => {
     if (!runtime.supportsCompactWindow) return;
     const expanded = onboardingOpen || settingsOpen;
     if (expanded) {
       lastDockSizeRef.current = { w: 0, h: 0 };
       void setCompactWindow(false);
+      const sig = "expanded:1";
+      if (lastPassThroughSigRef.current !== sig) {
+        lastPassThroughSigRef.current = sig;
+        void setDockPassThrough({ expanded: true, forcePassThrough: false, rects: [] });
+      }
       return;
     }
 
@@ -327,6 +350,39 @@ export const App: React.FC = () => {
         state.lastReply,
     );
 
+    const syncPassThroughRects = () => {
+      if (dockForcePassThrough) {
+        const sig = "force:1";
+        if (lastPassThroughSigRef.current !== sig) {
+          lastPassThroughSigRef.current = sig;
+          void setDockPassThrough({ expanded: false, forcePassThrough: true, rects: [] });
+        }
+        return;
+      }
+      const root = dockAnchorRef.current;
+      const rects: DockHitRect[] = [];
+      if (root) {
+        const nodes = root.querySelectorAll<HTMLElement>('[data-vox-interactive="true"]');
+        nodes.forEach((node) => {
+          const r = node.getBoundingClientRect();
+          if (r.width > 1 && r.height > 1) {
+            rects.push({
+              x: Math.round(r.left * 10) / 10,
+              y: Math.round(r.top * 10) / 10,
+              width: Math.round(r.width * 10) / 10,
+              height: Math.round(r.height * 10) / 10,
+            });
+          }
+        });
+      }
+      const sig = `rects:${JSON.stringify(rects)}`;
+      if (lastPassThroughSigRef.current !== sig) {
+        lastPassThroughSigRef.current = sig;
+        void setDockPassThrough({ expanded: false, forcePassThrough: false, rects });
+      }
+    };
+
+    let postResizeTimer: number | null = null;
     const syncDockBounds = () => {
       const el = dockAnchorRef.current;
       const pill = el?.querySelector<HTMLElement>(".sd-pill.is-minimal");
@@ -340,12 +396,24 @@ export const App: React.FC = () => {
       const prev = lastDockSizeRef.current;
       if (Math.abs(targetW - prev.w) >= 4 || Math.abs(targetH - prev.h) >= 2) {
         lastDockSizeRef.current = { w: targetW, h: targetH };
-        void setDockHeight(targetH, targetW);
+        void setDockHeight(targetH, targetW).finally(() => {
+          syncPassThroughRects();
+          if (postResizeTimer !== null) window.clearTimeout(postResizeTimer);
+          postResizeTimer = window.setTimeout(syncPassThroughRects, 80);
+        });
+      } else {
+        syncPassThroughRects();
       }
     };
 
+    // Push forced auto-run pass-through immediately on state transition without waiting for RAF.
+    if (dockForcePassThrough) {
+      syncPassThroughRects();
+    }
     const rafId = window.requestAnimationFrame(syncDockBounds);
     const settleTimer = window.setTimeout(syncDockBounds, 120);
+    const onResize = () => syncPassThroughRects();
+    window.addEventListener("resize", onResize);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined" && dockAnchorRef.current) {
       ro = new ResizeObserver(syncDockBounds);
@@ -354,6 +422,8 @@ export const App: React.FC = () => {
     return () => {
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(settleTimer);
+      if (postResizeTimer !== null) window.clearTimeout(postResizeTimer);
+      window.removeEventListener("resize", onResize);
       ro?.disconnect();
     };
   }, [
@@ -372,7 +442,30 @@ export const App: React.FC = () => {
     state.liveReconnecting,
     state.demoState?.recording,
     state.pendingConfirm,
+    dockForcePassThrough,
+    dockPosition,
     replySize,
+  ]);
+
+  // Gently auto-dismiss old click-through reply text on desktop once idle so it never lingers forever.
+  useEffect(() => {
+    if (!isDesktopTransparent || !state.lastReply) return;
+    if (isAutoRunning || recording || state.liveOn || webrtcLiveOn || state.elevatedRequired || state.pendingConfirm) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      dispatch({ type: "set_reply", text: null });
+    }, 14_000);
+    return () => window.clearTimeout(timer);
+  }, [
+    isDesktopTransparent,
+    state.lastReply,
+    isAutoRunning,
+    recording,
+    state.liveOn,
+    webrtcLiveOn,
+    state.elevatedRequired,
+    state.pendingConfirm,
   ]);
 
   // Auto-expire ink annotations (e.g. blue #4285ff find circles with ttl_ms=900) so nothing lingers on screen.
@@ -1328,8 +1421,6 @@ export const App: React.FC = () => {
     setUpdateError(null);
   }, []);
 
-  const isDesktopTransparent = runtime.platform === "desktop-tauri";
-
   return (
     <div className={`sd-shell ${isDesktopTransparent ? "is-desktop-transparent" : ""}`}>
       <div ref={dockAnchorRef} className={`sd-dock-anchor pos-${dockPosition}`}>
@@ -1384,6 +1475,8 @@ export const App: React.FC = () => {
               lastReply={state.lastReply}
               elevatedRequired={state.elevatedRequired}
               isElevated={Boolean(runtime.isElevated)}
+              isDesktopTransparent={isDesktopTransparent}
+              passThrough={dockForcePassThrough}
               pendingConfirm={state.pendingConfirm}
               onToggleVoice={handleToggleVoice}
               onCycleMode={handleCycleMode}
