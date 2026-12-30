@@ -77,6 +77,8 @@ class OpenAIRealtimeBackend:
         self.frames_sent = 0
         self.reconnects = 0
         self._last_audio = 0
+        self._response_idle = asyncio.Event()
+        self._response_idle.set()
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
@@ -97,10 +99,7 @@ class OpenAIRealtimeBackend:
             audio_in["transcription"] = {
                 "model": self.transcribe,
                 "language": "zh",
-                "prompt": (
-                    "请使用简体中文准确转写电脑语音控制指令，保留英文软件名与阿拉伯数字，"
-                    "例如：打开计算器、关闭网易云音乐、打开网龙99U、点击播放按钮、上一首、向下滚动。"
-                ),
+                "prompt": "简体中文桌面语音控制指令，保留英文名与数字。",
             }
         session: dict[str, Any] = {
             "type": "realtime",
@@ -129,12 +128,23 @@ class OpenAIRealtimeBackend:
         self._images.clear()
         self._crops_since_full = 0
         self.prefers_crops = False  # no full screen in the new conversation yet
+        self._response_idle.set()
 
     async def _send(self, payload: dict) -> None:
         if self._ws is None:
             raise ProviderError("Realtime WebSocket is not connected")
         async with self._lock:
             await self._ws.send(json.dumps(payload))
+
+    async def _request_response(self) -> None:
+        """Send response.create safely without colliding with an in-flight Realtime response."""
+        if not self._response_idle.is_set():
+            try:
+                await asyncio.wait_for(self._response_idle.wait(), timeout=0.9)
+            except asyncio.TimeoutError:
+                return
+        self._response_idle.clear()
+        await self._send({"type": "response.create"})
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         from .base import resample_pcm16
@@ -178,7 +188,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._request_response()
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         await self._send(
@@ -187,25 +197,31 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._request_response()
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
             try:
                 ev = json.loads(await self._ws.recv())
             except ConnectionClosed as exc:
+                self._response_idle.set()
                 yield LiveEvent("error", text=f"closed ({exc.code})")
                 yield LiveEvent("closed")
                 return
             kind = ev.get("type", "")
-            if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
+            if kind == "response.created":
+                self._response_idle.clear()
+            elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
             elif kind == "conversation.item.input_audio_transcription.delta":
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
             elif kind == "conversation.item.input_audio_transcription.completed":
-                yield LiveEvent("transcript_in", text=ev.get("transcript", ""), final=True)
+                txt = str(ev.get("transcript", "") or "").strip()
+                # Filter silent-noise prompt-echo hallucinations from transcription model.
+                if txt and "简体中文桌面语音控制指令" not in txt:
+                    yield LiveEvent("transcript_in", text=txt, final=True)
             elif kind == "input_audio_buffer.speech_started":
                 yield LiveEvent("activity", active=True)
             elif kind == "input_audio_buffer.speech_stopped":
@@ -217,6 +233,7 @@ class OpenAIRealtimeBackend:
                     args = {"_raw": ev.get("arguments")}
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
             elif kind == "response.done":
+                self._response_idle.set()
                 resp = ev.get("response") or {}
                 if resp.get("status") == "cancelled":
                     yield LiveEvent("interrupted")
@@ -225,7 +242,12 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}
-                yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
+                code = str(err.get("code") or "")
+                msg = str(err.get("message") or "")
+                if code == "conversation_already_has_active_response" or "active response" in msg.lower():
+                    continue
+                self._response_idle.set()
+                yield LiveEvent("error", text=str(code or msg or "error"))
 
     async def close(self) -> None:
         cm, self._cm, self._ws = self._cm, None, None

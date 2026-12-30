@@ -387,11 +387,24 @@ class Win32Backend:
                 return
 
 
-def own_window_rects_win32() -> list[tuple[int, int, int, int]]:
-    """Return global desktop pixel rects (left, top, right, bottom) of visible VoxPilot windows."""
+_GWL_EXSTYLE = -20
+_WS_EX_TRANSPARENT = 0x00000020
+
+
+def is_compact_voxpilot_dock_rect(rect: tuple[int, int, int, int]) -> bool:
+    """True when a VoxPilot window rect matches the compact floating mic orb / reply overlay
+    (width <= 640px and height <= 450px), as opposed to the expanded Settings / Onboarding dialog."""
+    left, top, right, bottom = rect
+    w = int(right) - int(left)
+    h = int(bottom) - int(top)
+    return 10 < w <= 640 and 10 < h <= 450
+
+
+def _enum_voxpilot_windows_win32() -> list[tuple[int, tuple[int, int, int, int], int]]:
+    """Return list of (hwnd, (left, top, right, bottom), ex_style) for visible non-overlay VoxPilot windows."""
     if sys.platform != "win32":
         return []
-    rects: list[tuple[int, int, int, int]] = []
+    found: list[tuple[int, tuple[int, int, int, int], int]] = []
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -407,6 +420,8 @@ def own_window_rects_win32() -> list[tuple[int, int, int, int]]:
         user32.GetWindowTextW.restype = ctypes.c_int
         user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         user32.GetWindowRect.restype = wintypes.BOOL
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
 
         def _cb(hwnd, _lp) -> bool:
             try:
@@ -424,7 +439,8 @@ def own_window_rects_win32() -> list[tuple[int, int, int, int]]:
                         w = int(rc.right) - int(rc.left)
                         h = int(rc.bottom) - int(rc.top)
                         if w > 10 and h > 10:
-                            rects.append((int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)))
+                            ex_style = int(user32.GetWindowLongW(hwnd, _GWL_EXSTYLE))
+                            found.append((int(hwnd), (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)), ex_style))
             except Exception:
                 pass
             return True
@@ -433,6 +449,27 @@ def own_window_rects_win32() -> list[tuple[int, int, int, int]]:
         user32.EnumWindows(cb_ref, 0)
     except Exception:
         return []
+    return found
+
+
+def own_window_rects_win32(
+    *,
+    include_compact_dock: bool = False,
+    include_transparent: bool = False,
+) -> list[tuple[int, int, int, int]]:
+    """Return global desktop pixel rects of blocking VoxPilot windows.
+
+    By default skips click-through windows (`WS_EX_TRANSPARENT`) and the compact floating mic orb /
+    translucent reply window (whose clicks pass through cleanly via `temporary_dock_click_through`),
+    while continuing to protect expanded Settings / Onboarding dialogs from accidental AI clicks.
+    """
+    rects: list[tuple[int, int, int, int]] = []
+    for _hwnd, rect, ex_style in _enum_voxpilot_windows_win32():
+        if not include_transparent and (ex_style & _WS_EX_TRANSPARENT):
+            continue
+        if not include_compact_dock and is_compact_voxpilot_dock_rect(rect):
+            continue
+        rects.append(rect)
     return rects
 
 
@@ -442,12 +479,46 @@ def is_point_in_self_window(
     *,
     rects: list[tuple[int, int, int, int]] | None = None,
 ) -> bool:
-    """Return True if global desktop point (gx, gy) lands inside VoxPilot's own floating UI."""
+    """Return True if global desktop point (gx, gy) lands inside a blocking VoxPilot dialog."""
     boxes = rects if rects is not None else own_window_rects_win32()
     for left, top, right, bottom in boxes:
         if left <= gx <= right and top <= gy <= bottom:
             return True
     return False
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def temporary_dock_click_through():
+    """Momentarily ensure compact VoxPilot floating dock HWNDs have `WS_EX_TRANSPARENT`
+    during an AI pointer action so clicks/drags targeting top-center webpage controls
+    (like Download buttons) pass straight through without hiding or flickering the mic orb."""
+    if sys.platform != "win32":
+        yield
+        return
+    modified: list[tuple[int, int]] = []
+    user32 = None
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        user32.SetWindowLongW.restype = ctypes.c_long
+        for hwnd, rect, ex_style in _enum_voxpilot_windows_win32():
+            if is_compact_voxpilot_dock_rect(rect) and not (ex_style & _WS_EX_TRANSPARENT):
+                user32.SetWindowLongW(hwnd, _GWL_EXSTYLE, ex_style | _WS_EX_TRANSPARENT)
+                modified.append((hwnd, ex_style))
+    except Exception:
+        modified = []
+    try:
+        yield
+    finally:
+        if user32 is not None and modified:
+            for hwnd, old_style in modified:
+                try:
+                    user32.SetWindowLongW(hwnd, _GWL_EXSTYLE, old_style)
+                except Exception:
+                    pass
 
 
 def foreground_app_name() -> str | None:

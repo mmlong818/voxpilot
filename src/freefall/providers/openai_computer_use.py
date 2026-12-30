@@ -310,6 +310,24 @@ def computer_action_to_lines(
     return []
 
 
+def is_screenshot_only_computer_call(item: Mapping[str, Any]) -> bool:
+    """True when a Responses `computer_call` asks ONLY for a screenshot (no clicks/keys/waits)."""
+    if not isinstance(item, Mapping) or item.get("type") != "computer_call":
+        return False
+    if item.get("pending_safety_checks"):
+        return False
+    actions = item.get("actions")
+    if not isinstance(actions, list) or not actions:
+        single = item.get("action")
+        actions = [single] if isinstance(single, Mapping) else []
+    if not actions:
+        return False
+    return all(
+        isinstance(act, Mapping) and str(act.get("type") or "").strip().lower() == "screenshot"
+        for act in actions
+    )
+
+
 def computer_call_item_to_lines(
     item: Mapping[str, Any],
     *,

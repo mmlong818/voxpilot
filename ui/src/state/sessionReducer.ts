@@ -259,10 +259,12 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
           };
 
         case "computer.label.updated": {
-          const idleNow = ev.data.label === "Idle" || ev.data.label === "Listening";
+          const idleNow =
+            ev.data.label === "Idle" || ev.data.label === "Listening" || ev.data.label === "Paused";
           return {
             ...state,
             label: ev.data.label,
+            taskProgress: idleNow ? null : state.taskProgress,
             lastTarget: idleNow ? null : state.lastTarget,
             inkShapes:
               idleNow && state.mode !== "guide"

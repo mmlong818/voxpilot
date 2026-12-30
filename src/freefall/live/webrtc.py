@@ -33,10 +33,7 @@ class WebRTCAnswer:
     fallback_reason: str = ""
 
 
-_ZH_TRANSCRIBE_PROMPT = (
-    "请使用简体中文准确转写电脑语音控制指令，保留英文软件名与阿拉伯数字，"
-    "例如：打开计算器、关闭网易云音乐、打开网龙99U、点击播放按钮、上一首、向下滚动。"
-)
+_ZH_TRANSCRIBE_PROMPT = "简体中文桌面语音控制指令，保留英文名与数字。"
 
 
 def _build_session_config(

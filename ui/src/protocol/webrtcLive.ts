@@ -28,6 +28,8 @@ export class WebRTCLiveClient {
   private videoStream: MediaStream | null = null;
   private closed = false;
   private connectedModel = "";
+  private responseActive = false;
+  private pendingResponseCreate = false;
 
   constructor(private readonly cb: WebRTCLiveCallbacks) {}
 
@@ -135,8 +137,18 @@ export class WebRTCLiveClient {
         content: [{ type: "input_text", text: trimmed }],
       },
     });
-    this.sendEvent({ type: "response.create" });
+    this.requestResponse();
     return true;
+  }
+
+  private requestResponse(): void {
+    if (this.responseActive) {
+      this.pendingResponseCreate = true;
+      return;
+    }
+    this.responseActive = true;
+    this.pendingResponseCreate = false;
+    this.sendEvent({ type: "response.create" });
   }
 
   private sendEvent(payload: Record<string, unknown>): void {
@@ -153,9 +165,22 @@ export class WebRTCLiveClient {
       return;
     }
     const kind = String(ev.type || "");
+    if (kind === "response.created") {
+      this.responseActive = true;
+      return;
+    }
+    if (kind === "response.done") {
+      this.responseActive = false;
+      if (this.pendingResponseCreate) {
+        this.requestResponse();
+      }
+      return;
+    }
     if (kind === "conversation.item.input_audio_transcription.completed") {
       const txt = String(ev.transcript || "").trim();
-      if (txt) this.cb.onTranscript?.("user", txt, true);
+      if (txt && !txt.includes("简体中文桌面语音控制指令")) {
+        this.cb.onTranscript?.("user", txt, true);
+      }
       return;
     }
     if (kind === "response.audio_transcript.done" || kind === "response.output_audio_transcript.done") {
@@ -187,7 +212,7 @@ export class WebRTCLiveClient {
           output: JSON.stringify(output),
         },
       });
-      this.sendEvent({ type: "response.create" });
+      this.requestResponse();
     }
   }
 

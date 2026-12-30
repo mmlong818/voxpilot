@@ -54,6 +54,35 @@ pub fn dock_window_position(
     (x.round(), (monitor_y + DOCK_TOP_MARGIN).round())
 }
 
+/// Compute top-edge PHYSICAL virtual-screen (x, y) pixels directly from monitor physical bounds.
+/// Avoids Tauri LogicalPosition cross-DPI drift on mixed-DPI multi-monitor setups (e.g. 100% + 125%).
+pub fn dock_window_position_phys(
+    monitor_phys_x: i32,
+    monitor_phys_y: i32,
+    monitor_phys_w: u32,
+    window_logical_w: f64,
+    scale_factor: f64,
+    pos: DockPosition,
+) -> (i32, i32) {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.05 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let mw = monitor_phys_w as f64;
+    let ww = (window_logical_w.max(64.0) * scale).min(mw);
+    let side = DOCK_SIDE_MARGIN * scale;
+    let top = DOCK_TOP_MARGIN * scale;
+    let mx = monitor_phys_x as f64;
+    let my = monitor_phys_y as f64;
+    let x = match pos {
+        DockPosition::Left => mx + side,
+        DockPosition::Right => (mx + mw - ww - side).max(mx + side),
+        DockPosition::Center => mx + ((mw - ww) / 2.0).max(0.0),
+    };
+    (x.round() as i32, (my + top).round() as i32)
+}
+
 /// Interactive region inside the floating dock window in WebView logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,8 +93,8 @@ pub struct HitRect {
     pub height: f64,
 }
 
-/// Small logical-pixel cushion around interactive pills so fast cursor approach catches clicks cleanly.
-pub const HIT_RECT_PADDING_PX: f64 = 3.0;
+/// Logical-pixel cushion around interactive pills so fast cursor approach catches clicks reliably.
+pub const HIT_RECT_PADDING_PX: f64 = 6.0;
 
 /// Decide whether the floating dock window should ignore OS cursor events (click-through)
 /// for the given physical virtual-screen cursor coordinate and window inner origin.
@@ -84,11 +113,12 @@ pub fn should_ignore_cursor(
     if expanded {
         return false;
     }
-    // During automated desktop execution, make the entire floating dock 100% click-through
-    // so neither AI injected clicks nor user clicks are blocked by the overlay window.
     if force_pass_through {
         return true;
     }
+    // Fail safe to clickable if DOM hit-rects are temporarily empty (e.g. during mount/resize)
+    // so the floating microphone orb can NEVER become permanently unclickable.
+    let mut has_valid_rect = false;
     let scale = if scale_factor.is_finite() && scale_factor > 0.05 {
         scale_factor
     } else {
@@ -99,7 +129,7 @@ pub fn should_ignore_cursor(
     if !lx.is_finite() || !ly.is_finite() {
         return false;
     }
-    let hit = interactive_rects.iter().any(|r| {
+    for r in interactive_rects {
         if !r.x.is_finite()
             || !r.y.is_finite()
             || !r.width.is_finite()
@@ -107,14 +137,19 @@ pub fn should_ignore_cursor(
             || r.width <= 0.0
             || r.height <= 0.0
         {
-            return false;
+            continue;
         }
-        lx >= r.x - HIT_RECT_PADDING_PX
+        has_valid_rect = true;
+        if lx >= r.x - HIT_RECT_PADDING_PX
             && lx <= r.x + r.width + HIT_RECT_PADDING_PX
             && ly >= r.y - HIT_RECT_PADDING_PX
             && ly <= r.y + r.height + HIT_RECT_PADDING_PX
-    });
-    !hit
+        {
+            return false;
+        }
+    }
+    // Only ignore cursor when we actually know where the interactive orb is and cursor is outside it.
+    has_valid_rect
 }
 
 #[cfg(target_os = "windows")]
@@ -615,5 +650,29 @@ mod tests {
         // logical (240, 28) -> physical (-1200 + 480 = -720, 16 + 56 = 72)
         assert!(!should_ignore_cursor(-720.0, 72.0, -1200.0, 16.0, 2.0, false, false, &rects));
         assert!(should_ignore_cursor(-1150.0, 72.0, -1200.0, 16.0, 2.0, false, false, &rects));
+
+        // 7. Fail-safe: empty interactive_rects with force_pass_through=false MUST stay clickable
+        // so transient DOM measurement gaps can never lock out the floating microphone orb.
+        assert!(!should_ignore_cursor(1020.0, 66.0, 960.0, 24.0, 1.5, false, false, &[]));
+    }
+
+    #[test]
+    fn mixed_dpi_physical_dock_position_never_drifts_across_monitors() {
+        // Primary monitor #1: 1920x1080 @ 100% at physical (0, 0), window logical width 120 -> center x = 900, y = 16
+        assert_eq!(
+            dock_window_position_phys(0, 0, 1920, 120.0, 1.0, DockPosition::Center),
+            (900, 16)
+        );
+        // Secondary monitor #2: 1920x1080 @ 125% at physical (1920, 0), window logical width 480 (phys 600)
+        // Center physical x = 1920 + (1920 - 600)/2 = 2580, physical y = 0 + 16 * 1.25 = 20
+        assert_eq!(
+            dock_window_position_phys(1920, 0, 1920, 480.0, 1.25, DockPosition::Center),
+            (2580, 20)
+        );
+        // Right snap on #2 @ 125%: 1920 + 1920 - 600 - 20 = 3220
+        assert_eq!(
+            dock_window_position_phys(1920, 0, 1920, 480.0, 1.25, DockPosition::Right),
+            (3220, 20)
+        );
     }
 }

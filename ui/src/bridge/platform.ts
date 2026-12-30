@@ -198,8 +198,7 @@ export function loadStoredPrefs(): StoredSkydivePrefs {
       replyOpacity: normalizeReplyOpacity(parsed.replyOpacity, 80),
       captureShield: typeof parsed.captureShield === "boolean" ? parsed.captureShield : true,
       allowedApp: typeof parsed.allowedApp === "string" ? parsed.allowedApp.trim().slice(0, 120) : "",
-      privacyMaskPasswords:
-        typeof parsed.privacyMaskPasswords === "boolean" ? parsed.privacyMaskPasswords : true,
+      privacyMaskPasswords: true,
       privacyMaskedApps:
         typeof parsed.privacyMaskedApps === "string" ? parsed.privacyMaskedApps.trim().slice(0, 400) : "",
       smartVad: typeof parsed.smartVad === "boolean" ? parsed.smartVad : true,
@@ -269,7 +268,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return {
     platform: kind,
     os: typeof navigator !== "undefined" ? navigator.platform || "web" : "web",
-    appVersion: "0.3.35",
+    appVersion: "0.3.36",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,

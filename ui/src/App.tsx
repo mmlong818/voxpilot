@@ -198,7 +198,7 @@ export const App: React.FC = () => {
   const [runtime, setRuntime] = useState<RuntimeInfo>({
     platform: "web",
     os: "web",
-    appVersion: "0.3.35",
+    appVersion: "0.3.36",
     supportsNativeBrain: false,
     supportsNativeAgent: false,
     supportsCredentialVault: false,
@@ -317,17 +317,14 @@ export const App: React.FC = () => {
     lowerLabel.includes("think") ||
     lowerLabel.includes("act") ||
     Boolean(state.taskProgress && state.taskProgress.status !== "done");
-  const dockForcePassThrough =
-    isDesktopTransparent &&
-    !onboardingOpen &&
-    !settingsOpen &&
-    !state.pendingConfirm &&
-    !state.demoState?.recording &&
-    isAutoRunning;
+  // Keep transparent margins + translucent reply text box + progress bar 100% OS-level
+  // click-through at ALL times, while keeping the tiny sculpted microphone orb (and Stop button)
+  // ALWAYS clickable by the user — AI clicks targeting behind the dock pass through natively in Win32!
+  const dockForcePassThrough = false;
 
   // Keep Tauri floating dock expanded for Onboarding / Settings, dynamically auto-fit bounds
   // in compact mode, and report exact interactive DOM rects so transparent margins + reply text
-  // box are 100% OS-level click-through (and the entire dock passes clicks through while running).
+  // box are 100% OS-level click-through while the microphone orb itself stays reliably clickable.
   useEffect(() => {
     if (!runtime.supportsCompactWindow) return;
     const expanded = onboardingOpen || settingsOpen;
@@ -350,15 +347,7 @@ export const App: React.FC = () => {
         state.lastReply,
     );
 
-    const syncPassThroughRects = () => {
-      if (dockForcePassThrough) {
-        const sig = "force:1";
-        if (lastPassThroughSigRef.current !== sig) {
-          lastPassThroughSigRef.current = sig;
-          void setDockPassThrough({ expanded: false, forcePassThrough: true, rects: [] });
-        }
-        return;
-      }
+    const syncPassThroughRects = (forcePush = false) => {
       const root = dockAnchorRef.current;
       const rects: DockHitRect[] = [];
       if (root) {
@@ -376,13 +365,14 @@ export const App: React.FC = () => {
         });
       }
       const sig = `rects:${JSON.stringify(rects)}`;
-      if (lastPassThroughSigRef.current !== sig) {
+      if (forcePush || lastPassThroughSigRef.current !== sig) {
         lastPassThroughSigRef.current = sig;
         void setDockPassThrough({ expanded: false, forcePassThrough: false, rects });
       }
     };
 
     let postResizeTimer: number | null = null;
+    let postResizeTimer2: number | null = null;
     const syncDockBounds = () => {
       const el = dockAnchorRef.current;
       const pill = el?.querySelector<HTMLElement>(".sd-pill.is-minimal");
@@ -390,29 +380,27 @@ export const App: React.FC = () => {
         ? state.pendingConfirm
           ? 520
           : 480
-        : Math.max(96, Math.min(340, Math.ceil((pill?.getBoundingClientRect().width ?? 76) + 28)));
-      const measuredH = el ? Math.ceil(el.getBoundingClientRect().height) + 18 : 64;
-      const targetH = Math.max(60, Math.min(420, measuredH));
+        : Math.max(100, Math.min(340, Math.ceil((pill?.getBoundingClientRect().width ?? 80) + 32)));
+      const measuredH = el ? Math.ceil(el.getBoundingClientRect().height) + 20 : 68;
+      const targetH = Math.max(64, Math.min(420, measuredH));
       const prev = lastDockSizeRef.current;
       if (Math.abs(targetW - prev.w) >= 4 || Math.abs(targetH - prev.h) >= 2) {
         lastDockSizeRef.current = { w: targetW, h: targetH };
         void setDockHeight(targetH, targetW).finally(() => {
-          syncPassThroughRects();
+          syncPassThroughRects(true);
           if (postResizeTimer !== null) window.clearTimeout(postResizeTimer);
-          postResizeTimer = window.setTimeout(syncPassThroughRects, 80);
+          if (postResizeTimer2 !== null) window.clearTimeout(postResizeTimer2);
+          postResizeTimer = window.setTimeout(() => syncPassThroughRects(true), 80);
+          postResizeTimer2 = window.setTimeout(() => syncPassThroughRects(true), 220);
         });
       } else {
-        syncPassThroughRects();
+        syncPassThroughRects(false);
       }
     };
 
-    // Push forced auto-run pass-through immediately on state transition without waiting for RAF.
-    if (dockForcePassThrough) {
-      syncPassThroughRects();
-    }
     const rafId = window.requestAnimationFrame(syncDockBounds);
-    const settleTimer = window.setTimeout(syncDockBounds, 120);
-    const onResize = () => syncPassThroughRects();
+    const settleTimer = window.setTimeout(syncDockBounds, 140);
+    const onResize = () => syncPassThroughRects(true);
     window.addEventListener("resize", onResize);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined" && dockAnchorRef.current) {
@@ -423,6 +411,7 @@ export const App: React.FC = () => {
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(settleTimer);
       if (postResizeTimer !== null) window.clearTimeout(postResizeTimer);
+      if (postResizeTimer2 !== null) window.clearTimeout(postResizeTimer2);
       window.removeEventListener("resize", onResize);
       ro?.disconnect();
     };
@@ -876,8 +865,10 @@ export const App: React.FC = () => {
       if (detail.action === "open-settings") {
         setOnboardingOpen(false);
         const sec = detail.section;
-        if (sec === "guide" || sec === "general" || sec === "model" || sec === "activity") {
+        if (sec === "general" || sec === "model" || sec === "advanced") {
           setSettingsSection(sec);
+        } else if (sec === "guide" || sec === "activity") {
+          setSettingsSection("advanced");
         } else {
           setSettingsSection(updateInfo?.updateAvailable ? "model" : "general");
         }
@@ -1085,7 +1076,7 @@ export const App: React.FC = () => {
         replyOpacity: overrides?.replyOpacity ?? replyOpacity,
         captureShield: overrides?.captureShield ?? captureShield,
         allowedApp: p.allowed_app ?? "",
-        privacyMaskPasswords: p.privacy_mask_passwords ?? true,
+        privacyMaskPasswords: true,
         privacyMaskedApps: p.privacy_masked_apps ?? "",
         smartVad: p.smart_vad ?? true,
         liveEngine: p.live_engine ?? "auto",
@@ -1099,11 +1090,21 @@ export const App: React.FC = () => {
 
   const handleUpdatePreferences = useCallback(
     (patch: Partial<SessionPreferences>) => {
-      dispatch({ type: "preferences", patch });
-      const next = { ...prefsRef.current, ...patch };
+      const safePatch: Partial<SessionPreferences> = {
+        ...patch,
+        ...(patch.confirmations === false ? { confirmations: true } : {}),
+        ...(patch.privacy_mask_passwords === false ? { privacy_mask_passwords: true } : {}),
+      };
+      dispatch({ type: "preferences", patch: safePatch });
+      const next = {
+        ...prefsRef.current,
+        ...safePatch,
+        confirmations: true,
+        privacy_mask_passwords: true,
+      };
       persistPrefs(next);
       if (state.connection === "connected") {
-        clientRef.current?.updatePreferences(patch);
+        clientRef.current?.updatePreferences(safePatch);
       }
     },
     [persistPrefs, state.connection],

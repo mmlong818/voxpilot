@@ -478,7 +478,13 @@ class WireSink(Executor):
                     )
                 # Drive mode fallback: smoothly click (and type) at element centre.
                 fallback_click = parse_line(f"click {cx} {cy}")
-                res = await super().execute(fallback_click, frame)
+                if self.live and sys.platform == "win32":
+                    from ..act.win32 import temporary_dock_click_through
+
+                    with temporary_dock_click_through():
+                        res = await super().execute(fallback_click, frame)
+                else:
+                    res = await super().execute(fallback_click, frame)
                 if res.error is None and cmd.verb == "el_type":
                     from ..commands import quote as _q
 
@@ -509,7 +515,13 @@ class WireSink(Executor):
                     )
                     if drift:
                         return ExecResult(cmd, error=f"observation_stale: 动作前环境校验拦截（{drift}），已重新看屏")
-            res = await super().execute(cmd, frame)
+            if self.live and sys.platform == "win32" and cmd.verb in ("click", "double", "drag", "move", "scroll"):
+                from ..act.win32 import temporary_dock_click_through
+
+                with temporary_dock_click_through():
+                    res = await super().execute(cmd, frame)
+            else:
+                res = await super().execute(cmd, frame)
             if res.error is None:
                 if cmd.verb in MUTATING:
                     s.acted.append((s.clock.now(), cmd.verb, cmd.raw))

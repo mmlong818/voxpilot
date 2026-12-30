@@ -324,12 +324,13 @@ def test_simplified_chinese_transcription_config_in_realtime_and_webrtc():
     tr = payload["session"]["audio"]["input"]["transcription"]
     assert tr["language"] == "zh"
     assert "简体中文" in tr["prompt"]
-    assert "网易云音乐" in tr["prompt"]
+    assert "打开计算器" not in tr["prompt"]
 
     rtc_cfg = _build_session_config(model="gpt-realtime-2.1", instructions="test instructions")
     rtc_tr = rtc_cfg["audio"]["input"]["transcription"]
     assert rtc_tr["language"] == "zh"
     assert "简体中文" in rtc_tr["prompt"]
+    assert "打开计算器" not in rtc_tr["prompt"]
 
 
 # ---------------------------------------------------------------------------

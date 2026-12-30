@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, State, WindowEvent};
+use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use voxpilot_desktop_core::agent::{NativeAgentConfig, NativeAgentManager, NativeAgentStatus};
 use voxpilot_desktop_core::brain::{
@@ -23,7 +23,7 @@ use voxpilot_desktop_core::vault::{
     save_update_token as vault_save_update_token, save_vendor_key, SavedKeyStatus, SecretStore,
 };
 use voxpilot_desktop_core::{
-    dock_window_position, should_ignore_cursor, window_size_for, DockPosition, HitRect,
+    dock_window_position_phys, should_ignore_cursor, window_size_for, DockPosition, HitRect,
     RuntimeInfo, CAPSULE_WINDOW_SIZE, HOTKEY_EMERGENCY_STOP, HOTKEY_PUSH_TO_TALK,
     HOTKEY_TOGGLE_DOCK,
 };
@@ -36,6 +36,7 @@ struct DockPassThroughState {
     win_phys_y: f64,
     scale_factor: f64,
     visible: bool,
+    user_hidden: bool,
     last_applied_ignore: Option<bool>,
 }
 
@@ -54,6 +55,7 @@ impl Default for DockPassThroughState {
             win_phys_y: 0.0,
             scale_factor: 1.0,
             visible: true,
+            user_hidden: false,
             last_applied_ignore: Some(false),
         }
     }
@@ -116,6 +118,25 @@ fn sync_main_window_geometry(win: &tauri::WebviewWindow, state: &DesktopState) {
     }
 }
 
+fn ensure_dock_visible_and_topmost(win: &tauri::WebviewWindow, state: &DesktopState) {
+    let user_hidden = state
+        .pass_through
+        .lock()
+        .map(|g| g.user_hidden)
+        .unwrap_or(false);
+    if user_hidden {
+        return;
+    }
+    if win.is_minimized().unwrap_or(false) {
+        let _ = win.unminimize();
+    }
+    if !win.is_visible().unwrap_or(true) {
+        let _ = win.show();
+    }
+    let _ = win.set_always_on_top(true);
+    sync_main_window_geometry(win, state);
+}
+
 fn apply_dock_pass_through_now(win: &tauri::WebviewWindow, state: &DesktopState) -> bool {
     sync_main_window_geometry(win, state);
     let (desired, changed) = match state.pass_through.lock() {
@@ -148,6 +169,9 @@ fn apply_dock_pass_through_now(win: &tauri::WebviewWindow, state: &DesktopState)
     };
     if changed {
         let _ = win.set_ignore_cursor_events(desired);
+        // Re-assert topmost immediately after toggling WS_EX_TRANSPARENT so maximized apps
+        // cannot bury the floating microphone orb on Windows.
+        let _ = win.set_always_on_top(true);
     }
     desired
 }
@@ -168,14 +192,27 @@ fn current_resource_dir(state: &DesktopState) -> Option<PathBuf> {
 }
 
 fn apply_dock_position(win: &tauri::WebviewWindow, pos: DockPosition, width: f64) -> Result<(), String> {
-    if let Ok(Some(monitor)) = win.current_monitor() {
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
         let scale = monitor.scale_factor();
-        let m_pos = monitor.position().to_logical::<f64>(scale);
-        let m_size = monitor.size().to_logical::<f64>(scale);
-        let (x, y) = dock_window_position(m_pos.x, m_pos.y, m_size.width, width, pos);
-        win.set_position(Position::Logical(LogicalPosition::new(x, y)))
+        let m_pos = monitor.position();
+        let m_size = monitor.size();
+        let (px, py) = dock_window_position_phys(
+            m_pos.x,
+            m_pos.y,
+            m_size.width,
+            width,
+            scale,
+            pos,
+        );
+        win.set_position(Position::Physical(PhysicalPosition::new(px, py)))
             .map_err(|e| e.to_string())?;
     }
+    let _ = win.set_always_on_top(true);
     Ok(())
 }
 
@@ -685,28 +722,47 @@ pub fn run() {
                         if let Some(win) = app.get_webview_window("main") {
                             dispatch_native_action(&win, "emergency-stop", None);
                         }
-                    } else if label.eq_ignore_ascii_case(HOTKEY_TOGGLE_DOCK)
-                        || label.eq_ignore_ascii_case(HOTKEY_PUSH_TO_TALK)
-                    {
+                    } else if label.eq_ignore_ascii_case(HOTKEY_TOGGLE_DOCK) {
                         if let Some(win) = app.get_webview_window("main") {
-                            if win.is_visible().unwrap_or(false) && win.is_focused().unwrap_or(false) {
+                            if win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false) {
                                 let _ = win.hide();
                                 if let Some(st) = app.try_state::<DesktopState>() {
                                     if let Ok(mut g) = st.pass_through.lock() {
                                         g.visible = false;
+                                        g.user_hidden = true;
                                     }
                                 }
                             } else {
-                                let _ = win.show();
                                 if let Some(st) = app.try_state::<DesktopState>() {
                                     if let Ok(mut g) = st.pass_through.lock() {
                                         g.visible = true;
+                                        g.user_hidden = false;
                                     }
+                                    ensure_dock_visible_and_topmost(&win, &st);
                                     apply_dock_pass_through_now(&win, &st);
+                                } else {
+                                    let _ = win.unminimize();
+                                    let _ = win.show();
+                                    let _ = win.set_always_on_top(true);
                                 }
-                                let _ = app.emit("voxpilot://toggle-ptt", ());
-                                dispatch_native_action(&win, "toggle-voice", None);
                             }
+                        }
+                    } else if label.eq_ignore_ascii_case(HOTKEY_PUSH_TO_TALK) {
+                        if let Some(win) = app.get_webview_window("main") {
+                            if let Some(st) = app.try_state::<DesktopState>() {
+                                if let Ok(mut g) = st.pass_through.lock() {
+                                    g.visible = true;
+                                    g.user_hidden = false;
+                                }
+                                ensure_dock_visible_and_topmost(&win, &st);
+                                apply_dock_pass_through_now(&win, &st);
+                            } else {
+                                let _ = win.unminimize();
+                                let _ = win.show();
+                                let _ = win.set_always_on_top(true);
+                            }
+                            let _ = app.emit("voxpilot://toggle-ptt", ());
+                            dispatch_native_action(&win, "toggle-voice", None);
                         }
                     }
                 })
@@ -755,67 +811,82 @@ pub fn run() {
             }
             apply_capture_shield(app.handle(), true);
 
-            // Windows native hit-test pass-through watcher: makes transparent surround + reply
-            // text box 100% click-through at all times, and full dock click-through while auto-running.
+            // Windows native hit-test pass-through + visibility/topmost watchdog:
+            // - Transparent surround + reply text box stay 100% click-through at all times.
+            // - Re-asserts HWND_TOPMOST after WS_EX_TRANSPARENT toggles and recovers the dock
+            //   if Win+D / maximized apps minimize or bury it, while syncing physical geometry.
             #[cfg(target_os = "windows")]
             {
                 let hit_handle = app.handle().clone();
-                std::thread::spawn(move || loop {
-                    let (sleep_ms, desired_change) = {
-                        let Some(st) = hit_handle.try_state::<DesktopState>() else {
-                            std::thread::sleep(std::time::Duration::from_millis(200));
-                            continue;
-                        };
-                        let Ok(mut g) = st.pass_through.lock() else {
-                            std::thread::sleep(std::time::Duration::from_millis(200));
-                            continue;
-                        };
-                        if !g.visible || g.expanded || g.force_pass_through {
-                            let desired = !g.expanded && g.force_pass_through;
-                            let change = if g.visible && g.last_applied_ignore != Some(desired) {
-                                g.last_applied_ignore = Some(desired);
-                                Some(desired)
-                            } else {
-                                None
+                std::thread::spawn(move || {
+                    let mut ticks: u32 = 0;
+                    loop {
+                        ticks = ticks.wrapping_add(1);
+                        let (sleep_ms, desired_change, should_refresh_guard) = {
+                            let Some(st) = hit_handle.try_state::<DesktopState>() else {
+                                std::thread::sleep(std::time::Duration::from_millis(200));
+                                continue;
                             };
-                            (120u64, change)
-                        } else if let Some((cx, cy)) = global_cursor_pos_phys() {
-                            let desired = should_ignore_cursor(
-                                cx,
-                                cy,
-                                g.win_phys_x,
-                                g.win_phys_y,
-                                g.scale_factor,
-                                false,
-                                false,
-                                &g.rects,
-                            );
-                            let change = if g.last_applied_ignore != Some(desired) {
-                                g.last_applied_ignore = Some(desired);
-                                Some(desired)
-                            } else {
-                                None
+                            let Ok(mut g) = st.pass_through.lock() else {
+                                std::thread::sleep(std::time::Duration::from_millis(200));
+                                continue;
                             };
-                            (20u64, change)
-                        } else {
-                            (120u64, None)
-                        }
-                    };
-                    if let Some(ignore) = desired_change {
-                        let h2 = hit_handle.clone();
-                        let _ = hit_handle.run_on_main_thread(move || {
-                            if let Some(w) = h2.get_webview_window("main") {
-                                let _ = w.set_ignore_cursor_events(ignore);
+                            let refresh = !g.user_hidden && (ticks % 20 == 0);
+                            if g.user_hidden || !g.visible || g.expanded || g.force_pass_through {
+                                let desired = !g.expanded && g.force_pass_through;
+                                let change = if g.visible && !g.user_hidden && g.last_applied_ignore != Some(desired) {
+                                    g.last_applied_ignore = Some(desired);
+                                    Some(desired)
+                                } else {
+                                    None
+                                };
+                                (120u64, change, refresh)
+                            } else if let Some((cx, cy)) = global_cursor_pos_phys() {
+                                let desired = should_ignore_cursor(
+                                    cx,
+                                    cy,
+                                    g.win_phys_x,
+                                    g.win_phys_y,
+                                    g.scale_factor,
+                                    false,
+                                    false,
+                                    &g.rects,
+                                );
+                                let change = if g.last_applied_ignore != Some(desired) {
+                                    g.last_applied_ignore = Some(desired);
+                                    Some(desired)
+                                } else {
+                                    None
+                                };
+                                (20u64, change, refresh)
+                            } else {
+                                (120u64, None, refresh)
                             }
-                        });
+                        };
+                        if desired_change.is_some() || should_refresh_guard {
+                            let h2 = hit_handle.clone();
+                            let _ = hit_handle.run_on_main_thread(move || {
+                                if let Some(w) = h2.get_webview_window("main") {
+                                    if let Some(ignore) = desired_change {
+                                        let _ = w.set_ignore_cursor_events(ignore);
+                                        let _ = w.set_always_on_top(true);
+                                    }
+                                    if should_refresh_guard {
+                                        if let Some(st) = h2.try_state::<DesktopState>() {
+                                            ensure_dock_visible_and_topmost(&w, &st);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
                 });
             }
 
             let voice_item = MenuItem::with_id(app, "toggle_voice", "开始 / 停止语音 (Ctrl+D)", true, None::<&str>)?;
             let settings_item = MenuItem::with_id(app, "open_settings", "打开设置…", true, None::<&str>)?;
-            let guide_item = MenuItem::with_id(app, "open_guide", "使用指南与新手引导", true, None::<&str>)?;
+            let guide_item = MenuItem::with_id(app, "open_guide", "快捷上手与诊断", true, None::<&str>)?;
             let toggle_item = MenuItem::with_id(app, "toggle", "显示 / 隐藏顶部麦克风 (Ctrl+Space)", true, None::<&str>)?;
             let snap_center = MenuItem::with_id(app, "snap_center", "停靠：顶部居中", true, None::<&str>)?;
             let snap_left = MenuItem::with_id(app, "snap_left", "停靠：顶部左上", true, None::<&str>)?;
@@ -845,24 +916,29 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle_voice" => {
                         if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
                             if let Some(st) = app.try_state::<DesktopState>() {
                                 if let Ok(mut g) = st.pass_through.lock() {
                                     g.visible = true;
+                                    g.user_hidden = false;
                                 }
+                                ensure_dock_visible_and_topmost(&win, &st);
                                 apply_dock_pass_through_now(&win, &st);
+                            } else {
+                                let _ = win.unminimize();
+                                let _ = win.show();
                             }
                             dispatch_native_action(&win, "toggle-voice", None);
                         }
                     }
                     "open_settings" | "open_guide" => {
                         let section = if event.id.as_ref() == "open_guide" {
-                            "guide"
+                            "advanced"
                         } else {
                             "general"
                         };
                         if let Some(win) = app.get_webview_window("main") {
                             let (w, h) = window_size_for(false);
+                            let _ = win.unminimize();
                             let _ = win.set_always_on_top(true);
                             let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
                             let pos = app
@@ -875,6 +951,7 @@ pub fn run() {
                                     g.expanded = true;
                                     g.force_pass_through = false;
                                     g.visible = true;
+                                    g.user_hidden = false;
                                     g.last_applied_ignore = Some(false);
                                 }
                                 let _ = win.set_ignore_cursor_events(false);
@@ -887,20 +964,25 @@ pub fn run() {
                     }
                     "toggle" => {
                         if let Some(win) = app.get_webview_window("main") {
-                            if win.is_visible().unwrap_or(false) {
+                            if win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false) {
                                 let _ = win.hide();
                                 if let Some(st) = app.try_state::<DesktopState>() {
                                     if let Ok(mut g) = st.pass_through.lock() {
                                         g.visible = false;
+                                        g.user_hidden = true;
                                     }
                                 }
                             } else {
-                                let _ = win.show();
                                 if let Some(st) = app.try_state::<DesktopState>() {
                                     if let Ok(mut g) = st.pass_through.lock() {
                                         g.visible = true;
+                                        g.user_hidden = false;
                                     }
+                                    ensure_dock_visible_and_topmost(&win, &st);
                                     apply_dock_pass_through_now(&win, &st);
+                                } else {
+                                    let _ = win.unminimize();
+                                    let _ = win.show();
                                 }
                             }
                         }
@@ -923,12 +1005,16 @@ pub fn run() {
                                 .and_then(|s| win.scale_factor().ok().map(|sf| s.width as f64 / sf))
                                 .unwrap_or(160.0);
                             let _ = apply_dock_position(&win, pos, cur_w);
-                            let _ = win.show();
                             if let Some(st) = app.try_state::<DesktopState>() {
                                 if let Ok(mut g) = st.pass_through.lock() {
                                     g.visible = true;
+                                    g.user_hidden = false;
                                 }
+                                ensure_dock_visible_and_topmost(&win, &st);
                                 apply_dock_pass_through_now(&win, &st);
+                            } else {
+                                let _ = win.unminimize();
+                                let _ = win.show();
                             }
                             dispatch_native_action(&win, "snap-position", Some(label));
                         }

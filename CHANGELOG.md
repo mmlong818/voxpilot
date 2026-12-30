@@ -2,6 +2,21 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.36] — 2026-12-30 (Streamlined 3-Tab Zero-Dropdown Settings, Sculpted Mic Orb, Mixed-DPI Topmost Watchdog, Win32 AI Click Pass-Through & CUA/Realtime Stability)
+- **Streamlined 3-Tab Settings & Zero-Dropdown UX (`ui/src/components/SkydiveSettings.tsx`, `ui/src/components/SkydiveOnboarding.tsx`, `ui/src/App.tsx`, `ui/src/bridge/platform.ts`, `ui/src/styles/app.css`, `desktop/src-tauri/src/lib.rs`)**:
+  - Consolidated Settings from 5 tabs into 3 clear tiers (`常用设置` / `模型与更新` / `高级与支持`), eliminating every `<select>` dropdown across Settings and Onboarding in favor of visible A/B choice cards and horizontal segmented pills.
+  - Surfaced a prominent **「本机资产与近期变化」** card (installed apps, monitor topology/DPI, drives, bookmarks, recent app & display changes) in daily settings while locking **「安全与隐私护盾」** always ON (non-disableable in both UI and persisted prefs).
+  - Collapsed optional and advanced controls (Operating Habits & Speed, Routines & Schedules, Local Learned Memory, Voice Engine Fine-Tuning, App Cage & Clean Browser, Recordings & Scratchpad, Developer Tools) into closed drawers by default.
+  - Replaced the standalone Usage Guide tab with a compact **「极简速查」** block and reduced Diagnostics Logs to two buttons (**「导出诊断日志」** + **「清除记录」**).
+- **Sculpted Floating Microphone Orb & Zero-Disappearance Guarantees (`ui/src/components/SkydiveDock.tsx`, `ui/src/styles/app.css`, `desktop/crates/voxpilot-desktop-core/src/lib.rs`, `desktop/src-tauri/src/lib.rs`, `ui/src/App.tsx`, `ui/src/state/sessionReducer.ts`)**:
+  - Redesigned the top floating microphone button into a frosted-glass specular halo + sculpted blue-indigo gradient condenser mic SVG orb with emerald ready indicator and distinct listening (cyan breathing pulse) and working (indigo orbital spinner) states.
+  - Added `dock_window_position_phys()` using exact physical monitor coordinates to prevent cross-DPI position drift on mixed-DPI multi-monitor setups (e.g. `#1 100%` + `#2 125%`).
+  - Added a Windows topmost/visibility/geometry watchdog (`ensure_dock_visible_and_topmost`) that re-asserts `HWND_TOPMOST` after `WS_EX_TRANSPARENT` toggles and recovers the dock from `Win+D` or maximized browsers without stealing focus; kept the mic orb & Stop button always clickable (with empty-rect fail-safe) while margins and reply text box stay 100% click-through.
+- **Win32 Compact-Dock AI Click Pass-Through, CUA Screenshot Continuation & Realtime Hardening (`src/freefall/act/win32.py`, `src/freefall/server/dispatch.py`, `src/freefall/providers/openai_computer_use.py`, `src/freefall/providers/openai_responses.py`, `src/freefall/brain/prompt.py`, `src/freefall/live/openai.py`, `src/freefall/live/webrtc.py`, `src/freefall/audio/stt.py`, `ui/src/protocol/webrtcLive.ts`)**:
+  - Scoped `own_window_rects_win32()` to protect expanded Settings/Onboarding dialogs while wrapping compact-dock Win32 AI clicks with flicker-free `temporary_dock_click_through()`, stopping false `"误点悬浮条"` blocks on top-center webpage buttons.
+  - Fulfilled screenshot-only Responses `computer_call` items immediately in-band with `computer_call_output` (plus text-grammar fallback), fixing the delegated desktop agent's 6× `wait 120` `max_turns` loop.
+  - Serialized Realtime `response.create` calls, absorbed benign `conversation_already_has_active_response` collisions, and shortened Chinese STT prompts with echo filtering to eliminate silent-noise command hallucinations.
+
 ## [v0.3.35] — 2026-12-30 (Native Windows Mouse Click-Through for Floating Dock Margins, Reply Text Box & Full Auto-Run Pass-Through)
 - **OS-Level Region & Auto-Run Mouse Click-Through (`desktop/crates/voxpilot-desktop-core/src/lib.rs`, `desktop/src-tauri/src/lib.rs`)**:
   - Added `HitRect` and `should_ignore_cursor()` with PerMonitorV2 DPI scaling and negative multi-monitor coordinate support.

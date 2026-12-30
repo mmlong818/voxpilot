@@ -174,19 +174,21 @@ export const SkydiveOnboarding: React.FC<SkydiveOnboardingProps> = ({
                 {hasSavedKey ? "✓ 已检测到本地保存的密钥" : "加密存于本机凭据库"}
               </span>
             </div>
+            <div className="sd-chip-row" role="radiogroup" aria-label="模型服务商">
+              {SUPPORTED_VENDORS.map((v) => (
+                <button
+                  key={v.vendor}
+                  type="button"
+                  role="radio"
+                  aria-checked={vendor === v.vendor}
+                  className={`sd-chip ${vendor === v.vendor ? "is-active" : ""}`}
+                  onClick={() => setVendor(v.vendor)}
+                >
+                  {v.label}
+                </button>
+              ))}
+            </div>
             <div className="sd-inline-group">
-              <select
-                className="sd-select"
-                value={vendor}
-                onChange={(e) => setVendor(e.target.value)}
-                aria-label="模型服务商"
-              >
-                {SUPPORTED_VENDORS.map((v) => (
-                  <option key={v.vendor} value={v.vendor}>
-                    {v.label}
-                  </option>
-                ))}
-              </select>
               <input
                 className="sd-field"
                 type="password"

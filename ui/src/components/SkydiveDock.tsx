@@ -130,10 +130,10 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
 
   return (
     <div className={`sd-dock-stack ${passThrough ? "is-pass-through" : ""}`}>
-      {/* Ultra-minimal Skydive-style Top Floating Microphone Capsule */}
+      {/* Ultra-minimal Skydive-style Top Floating Microphone Orb */}
       <div
         className={`sd-pill is-minimal ${isListening ? "is-listening" : ""} ${isWorking ? "is-working" : ""}`}
-        data-vox-interactive={passThrough ? undefined : "true"}
+        data-vox-interactive="true"
         onContextMenu={(e) => {
           e.preventDefault();
           onToggleSettings();
@@ -141,7 +141,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
       >
         <button
           type="button"
-          className={`sd-mic-orb ${isListening ? "is-listening" : ""} ${isOffline ? "is-offline" : ""}`}
+          className={`sd-mic-orb ${isListening ? "is-listening" : ""} ${isWorking && !isListening ? "is-working" : ""} ${isOffline ? "is-offline" : ""}`}
           title={
             isListening
               ? "点击停止语音（右键打开设置）"
@@ -149,7 +149,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
                 ? "正在连接内置大脑…（点击开始说话，右键打开设置）"
                 : hasUpdate
                   ? "点击开始说话（发现新版本，右键托盘图标或此处可打开设置升级）"
-                  : "点击开始语音控制（快捷键 Ctrl+D · 右键打开设置）"
+                  : "点击开始语音控制（快捷键 Alt+Space / Ctrl+D · 右键打开设置）"
           }
           aria-label={isListening ? "停止语音" : "开始语音控制"}
           onClick={onToggleVoice}
@@ -171,20 +171,39 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
               <span className="sd-mic-label">执行中</span>
             </>
           ) : (
-            <svg
-              className="sd-mic-svg"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <rect x="9" y="2.5" width="6" height="11.5" rx="3" />
-              <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
-              <line x1="12" y1="17" x2="12" y2="21.5" />
-            </svg>
+            <span className="sd-mic-glyph-wrap" aria-hidden="true">
+              <svg
+                className="sd-mic-svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient id="voxMicCapsule" x1="12" y1="2.5" x2="12" y2="14.5" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="currentColor" stopOpacity="1" />
+                    <stop offset="100%" stopColor="currentColor" stopOpacity="0.76" />
+                  </linearGradient>
+                </defs>
+                {/* Sculpted studio condenser capsule */}
+                <rect x="8.6" y="2.6" width="6.8" height="11.2" rx="3.4" fill="url(#voxMicCapsule)" />
+                {/* Subtle acoustic grille highlight lines */}
+                <line x1="10.6" y1="6.4" x2="13.4" y2="6.4" stroke="var(--sd-mic-cutout, #0f172a)" strokeWidth="1.15" strokeLinecap="round" strokeOpacity="0.48" />
+                <line x1="10.6" y1="9.1" x2="13.4" y2="9.1" stroke="var(--sd-mic-cutout, #0f172a)" strokeWidth="1.15" strokeLinecap="round" strokeOpacity="0.48" />
+                {/* Refined cradle arc & weighted base */}
+                <path
+                  d="M5.6 10.7a6.4 6.4 0 0 0 12.8 0"
+                  stroke="currentColor"
+                  strokeWidth="1.95"
+                  strokeLinecap="round"
+                />
+                <line x1="12" y1="17.1" x2="12" y2="20.6" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" />
+                <line x1="8.8" y1="20.8" x2="15.2" y2="20.8" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" />
+              </svg>
+              <span
+                className={`sd-mic-status-dot ${isOffline ? "is-offline" : "is-ready"}`}
+                aria-hidden="true"
+              />
+            </span>
           )}
           {hasUpdate && !isListening && <span className="sd-badge-dot" aria-hidden="true" />}
         </button>
@@ -229,7 +248,7 @@ export const SkydiveDock: React.FC<SkydiveDockProps> = ({
           </button>
         )}
 
-        {showStop && !passThrough && (
+        {showStop && (
           <button
             type="button"
             className="sd-stop-btn"
