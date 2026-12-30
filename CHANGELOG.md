@@ -2,6 +2,14 @@
 
 All notable changes to **VoxPilot** are documented in this file.
 
+## [v0.3.37] — 2026-12-30 (Smart Single-Click vs. Double-Click Judgment, Post-Action Visual Verification Loop & Updated Bilingual READMEs)
+- **Single-Click vs. Double-Click Intelligence & Post-Action Visual Verification (`src/freefall/verify.py`, `src/freefall/live/agent.py`, `src/freefall/server/session.py`, `src/freefall/brain/loop.py`, `src/freefall/brain/prompt.py`)**:
+  - Added `classify_click_expectation()` and `verify_action_effect()` (<3 ms regional grayscale diffing) distinguishing explicit single-click buttons (`▶ Play`, `播放全部`, `Download`, links, menus, and high-risk actions) from double-click targets (music player song rows such as NetEase Cloud Music / QQ Music / Spotify, Desktop icons, and File Explorer files/folders).
+  - Upgraded `LiveAgent.tool_act()` and WebRTC `handle_live_tool_call()` to capture and push fresh post-action screenshots before returning tool results, detect `verified_changed` / `selected_only` (row highlighted without starting playback or opening) / `no_change`, guide immediate `double` double-click retries when a single click only selected a row, and record verified tactics/pitfalls into System 2 local app memory.
+  - Upgraded `Brain._settle()` and planner/native CUA prompts to catch row-selection-only highlights instead of assuming success and to verify visual state before declaring `done`.
+- **Up-to-Date Bilingual Documentation (`README.md`, `README.zh-CN.md`)**:
+  - Synced both English and Simplified Chinese READMEs to reflect all current VoxPilot capabilities (sculpted floating microphone orb, Win32 OS-level click-through, streamlined 3-tab zero-dropdown Settings, native OpenAI `computer` tool + Codex two-layer `Steer`, smart click verification, two-system persistent memory, multi-monitor 4K/ultrawide scaling, and delta auto-updates).
+
 ## [v0.3.36] — 2026-12-30 (Streamlined 3-Tab Zero-Dropdown Settings, Sculpted Mic Orb, Mixed-DPI Topmost Watchdog, Win32 AI Click Pass-Through & CUA/Realtime Stability)
 - **Streamlined 3-Tab Settings & Zero-Dropdown UX (`ui/src/components/SkydiveSettings.tsx`, `ui/src/components/SkydiveOnboarding.tsx`, `ui/src/App.tsx`, `ui/src/bridge/platform.ts`, `ui/src/styles/app.css`, `desktop/src-tauri/src/lib.rs`)**:
   - Consolidated Settings from 5 tabs into 3 clear tiers (`常用设置` / `模型与更新` / `高级与支持`), eliminating every `<select>` dropdown across Settings and Onboarding in favor of visible A/B choice cards and horizontal segmented pills.

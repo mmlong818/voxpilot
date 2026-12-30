@@ -29,7 +29,7 @@ const BASE_PREFS: SessionPreferences = {
 const BASE_RUNTIME: RuntimeInfo = {
   platform: "desktop-tauri",
   os: "windows",
-  appVersion: "0.3.36",
+  appVersion: "0.3.37",
   supportsNativeBrain: true,
   supportsNativeAgent: true,
   supportsCredentialVault: true,

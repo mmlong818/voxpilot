@@ -1143,8 +1143,41 @@ class Session:
                         elif parsed_cmd.verb == "move" and low_head.startswith(("hover", "mouse_move")):
                             ln = f"move {parsed_cmd.args['x']} {parsed_cmd.args['y']}"
                     resolved_lines.append(ln)
+                before_frame = self.ring.newest()
+                last_raw_line = raw_lines[:12][-1] if raw_lines[:12] else ""
+                last_parsed_cmd = parse_line(resolved_lines[-1], width=fw, height=fh) if resolved_lines else None
                 out = await self.live_act(resolved_lines)
                 result = {"ok": True, "results": out}
+                if (
+                    before_frame is not None
+                    and len(before_frame.jpeg) > 32
+                    and isinstance(last_parsed_cmd, Command)
+                    and last_parsed_cmd.verb in ("click", "double", "el_press", "open", "close", "press")
+                    and not any(any(w in str(r) for w in ("denied", "error", "skipped", "busy")) for r in out)
+                ):
+                    from ..verify import verify_action_effect
+
+                    after_frame = await self.ring.wait_for(
+                        lambda f: f.seq > before_frame.seq, timeout=0.38
+                    )
+                    if after_frame is None:
+                        after_frame = self.ring.newest()
+                    click_xy = (
+                        (int(last_parsed_cmd.args["x"]), int(last_parsed_cmd.args["y"]))
+                        if "x" in last_parsed_cmd.args and "y" in last_parsed_cmd.args
+                        else None
+                    )
+                    m_target = REF.search(last_raw_line)
+                    target_desc = (m_target.group(1) or m_target.group(2) or "") if m_target else ""
+                    ver = verify_action_effect(
+                        before_frame,
+                        after_frame,
+                        cmd_verb=last_parsed_cmd.verb,
+                        click_xy=click_xy,
+                        target_desc=target_desc,
+                        app_name=self._current_app_name(),
+                    )
+                    result["verification"] = ver.to_dict()
             elif name == "task":
                 op = str(args.get("op") or "status").lower()
                 text = str(args.get("text") or "").strip()

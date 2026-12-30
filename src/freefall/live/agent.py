@@ -61,6 +61,15 @@ Tools:
     - 关闭 / 退出当前展开的窗口 -> `act(["close \"window\""])`
     - 关闭/退出指定软件 -> `act(["close \"AppName\""])` (closes its expanded window, or exits its tray process if minimized to tray)
     - 彻底退出 / 关掉后台或右下角托盘驻留软件 -> `act(["quit \"AppName\""])`
+  SINGLE-CLICK vs DOUBLE-CLICK RULE (CRITICAL — differs by app and UI element):
+    - SINGLE-CLICK (`click @"..."`): explicit buttons (`播放按钮`, `播放全部`, `暂停`, `上一首/下一首`, `下载`, `确定`, `发送`), toolbar icons, hyperlinks, browser tabs, checkboxes, menus, and text inputs.
+    - DOUBLE-CLICK (`double @"..."`): song/track rows inside music players (网易云音乐 / QQ音乐 / 酷狗 / Spotify 歌单或搜索列表里的歌曲行 — single-clicking a song row ONLY selects/highlights it and does NOT play!), Desktop icons/shortcuts, and File Explorer files/folders!
+  VERIFY-BEFORE-REPORTING RULE (STRICT):
+    - NEVER say "已播放 / 已打开 / 已完成" blindly just because `act` returned `ok: true`!
+    - ALWAYS inspect the returned `verification` field and the freshly pushed post-action screenshot BEFORE speaking!
+    - If `verification.outcome` is `"selected_only"` or `"no_change"` (or you still see the Play `▶` icon / paused state / unopened item on the fresh screenshot):
+      * When `verification.suggest_double_click` is `true` (e.g. a single click on a song row in 网易云音乐 only highlighted it), IMMEDIATELY retry with `act(["double @\"...\""])` (or click an explicit Play button), then verify again on the fresh frame!
+      * Only tell the user it is running/done once the screen visibly confirms the expected outcome (e.g. bottom player bar switched to playing/pause `⏸`, song title/progress updated, or window opened).
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -653,6 +662,9 @@ class LiveAgent:
         batch = tuple(lines)
         done: list[str] = []
         denials = self.denials
+        before_frame = self.s.ring.newest()
+        last_raw_line = ""
+        last_parsed: Command | None = None
         async with self.act_lock:
             if self.denials != denials:
                 return {
@@ -661,22 +673,93 @@ class LiveAgent:
                     "error": "skipped: an earlier action was denied, so this one did not run",
                 }
             for line in batch:
-                resolved, err = await self._resolve_line(line.strip())
+                raw_line = line.strip()
+                resolved, err = await self._resolve_line(raw_line)
                 if err:
-                    self._record_live_outcome(line.strip(), succeeded=False, note=err)
+                    self._record_live_outcome(raw_line, succeeded=False, note=err)
                     return {"ok": False, "done": done, "error": err}
+                cur_f = self.s.ring.newest()
+                parsed_cmd = parse_line(
+                    resolved,
+                    width=cur_f.width if cur_f else None,
+                    height=cur_f.height if cur_f else None,
+                )
                 out = await self.s.live_act([resolved])
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
                 self.force_next_frame()
                 if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
-                    self._record_live_outcome(line.strip(), succeeded=False, note=status)
+                    self._record_live_outcome(raw_line, succeeded=False, note=status)
                     if "denied" in status:
                         self.denials += 1
                     return {"ok": False, "done": done, "error": status}
-                self._record_live_outcome(line.strip(), succeeded=True)
-        return {"ok": True, "done": done}
+                last_raw_line = raw_line
+                if isinstance(parsed_cmd, Command):
+                    last_parsed = parsed_cmd
+
+        # Post-action visual verification: capture & push a fresh frame so the model inspects
+        # real screen state (e.g. player switched to playing vs. song row merely highlighted).
+        verification: dict | None = None
+        if (
+            before_frame is not None
+            and len(before_frame.jpeg) > 32
+            and isinstance(last_parsed, Command)
+            and last_parsed.verb in ("click", "double", "el_press", "open", "close", "press")
+        ):
+            from ..verify import verify_action_effect
+
+            after_frame = await self.s.ring.wait_for(
+                lambda f: f.seq > before_frame.seq, timeout=0.38
+            )
+            if after_frame is None:
+                after_frame = self.s.ring.newest()
+            click_xy = (
+                (int(last_parsed.args["x"]), int(last_parsed.args["y"]))
+                if "x" in last_parsed.args and "y" in last_parsed.args
+                else None
+            )
+            m_target = REF.search(last_raw_line)
+            target_desc = (m_target.group(1) or m_target.group(2) or "") if m_target else ""
+            active_app = self.s._current_app_name() if hasattr(self.s, "_current_app_name") else ""
+            ver = verify_action_effect(
+                before_frame,
+                after_frame,
+                cmd_verb=last_parsed.verb,
+                click_xy=click_xy,
+                target_desc=target_desc,
+                app_name=active_app,
+                user_intent=self.user_text or "",
+            )
+            verification = ver.to_dict()
+            # Push the post-action screenshot immediately BEFORE sending tool result so Realtime
+            # sees the true resulting screen before telling the user whether it succeeded.
+            if after_frame is not None and after_frame.seq > before_frame.seq:
+                try:
+                    if await self.backend.send_frame(
+                        after_frame,
+                        note="Post-action screen: verify expected result before replying.",
+                    ):
+                        self.metrics.frames_sent += 1
+                except Exception:
+                    pass
+            if ver.outcome in ("selected_only", "no_change"):
+                note = (
+                    "single click only selected row without activating; use double-click"
+                    if ver.suggest_double_click
+                    else f"post-action verification: {ver.outcome}"
+                )
+                self._record_live_outcome(last_raw_line, succeeded=False, note=note)
+            else:
+                note = "double-click activated item" if last_parsed.verb == "double" else ""
+                self._record_live_outcome(last_raw_line, succeeded=True, note=note)
+        elif last_raw_line:
+            self._record_live_outcome(last_raw_line, succeeded=True)
+
+        resp: dict[str, Any] = {"ok": True, "done": done}
+        if verification is not None:
+            resp["verification"] = verification
+        return resp
 
     def _record_live_outcome(self, line: str, *, succeeded: bool, note: str = "") -> None:
         if not getattr(self.s, "host_exec", False) or getattr(self.s, "mode", "") in {"dry-run", "guide"}:

@@ -246,6 +246,7 @@ class Brain:
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
         self._last_mutating_cmd: Command | None = None
+        self._last_mutating_before_frame: Frame | None = None
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
@@ -647,6 +648,7 @@ class Brain:
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
             self._last_mutating_cmd = cmd if res.error is None else None
+            self._last_mutating_before_frame = frame if res.error is None else None
             if not self.cfg.dry_run and res.error is None:
                 if cmd.verb in ("click", "double") and "x" in cmd.args and "y" in cmd.args:
                     cx, cy = float(cmd.args["x"]), float(cmd.args["y"])
@@ -1092,12 +1094,52 @@ class Brain:
         """
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             last_cmd = self._last_mutating_cmd
+            before_frame = self._last_mutating_before_frame
             timeout = self.cfg.app_response_timeout_s
             if last_cmd is not None and last_cmd.verb != "open":
                 timeout = min(timeout, 0.9)
             changed = await self.ring.wait_change_after(self._last_dispatch_t, timeout)
-            if changed is not None:
+            selected_only_ver = None
+            if (
+                changed is not None
+                and last_cmd is not None
+                and last_cmd.verb == "click"
+                and before_frame is not None
+                and len(before_frame.jpeg) > 32
+                and len(changed.jpeg) > 32
+                and "x" in last_cmd.args
+                and "y" in last_cmd.args
+            ):
+                from ..verify import verify_action_effect
+
+                fg = changed.meta.get("fg_window") if isinstance(changed.meta, dict) else None
+                app_name = (
+                    (fg.get("app") if isinstance(fg, dict) else None)
+                    or self.frontmost_app()
+                    or ""
+                )
+                ver = verify_action_effect(
+                    before_frame,
+                    changed,
+                    cmd_verb="click",
+                    click_xy=(int(last_cmd.args["x"]), int(last_cmd.args["y"])),
+                    app_name=str(app_name),
+                    user_intent=self.task,
+                )
+                if ver.outcome == "selected_only" and ver.suggest_double_click:
+                    selected_only_ver = ver
+
+            if changed is not None and selected_only_ver is None:
                 self._stale_action_streak = 0
+            elif selected_only_ver is not None and last_cmd is not None:
+                self._stale_action_streak += 1
+                self.feedback.append(selected_only_ver.hint)
+                self._log(
+                    "verify_selected_only",
+                    cmd=last_cmd.as_written,
+                    local_diff=selected_only_ver.local_diff,
+                    outer_diff=selected_only_ver.outer_diff,
+                )
             elif last_cmd is not None:
                 is_click = last_cmd.verb in ("click", "double", "el_press")
                 is_return = last_cmd.verb == "press" and any(
@@ -1108,7 +1150,16 @@ class Brain:
                     limit = self.cfg.loop_guard_limit
                     if self._stale_action_streak == 2 and (limit <= 0 or limit > 2):
                         self._recoveries += 1
-                        if last_cmd.verb in ("click", "double"):
+                        if last_cmd.verb == "click":
+                            strategy = "尝试双击、系统控件或快捷键"
+                            advice = (
+                                f"SELF-RECOVERY (Strategy Switch): single click {last_cmd.as_written} caused no screen change twice. "
+                                "Switch strategy NOW instead of single-clicking the same spot again: "
+                                "(1) try DOUBLE-CLICK (`double X Y` / `double_click`) if this is a song row, desktop icon, or file/folder, OR "
+                                "(2) trigger a numbered UIA control (#N) / explicit Play/Open button if available, OR "
+                                "(3) use a keyboard shortcut / Tab / Enter / scroll first."
+                            )
+                        elif last_cmd.verb == "double":
                             strategy = "改用系统控件或快捷键"
                             advice = (
                                 f"SELF-RECOVERY (Strategy Switch): {last_cmd.as_written} caused no screen change twice. "
@@ -1138,9 +1189,14 @@ class Brain:
                             strategy=strategy,
                         )
                     else:
+                        extra = (
+                            " If this item is a song row (e.g. 网易云音乐), desktop icon, or file/folder, try DOUBLE-CLICK (`double X Y` / `double_click`) or click an explicit Play/Open button."
+                            if last_cmd.verb == "click"
+                            else ""
+                        )
                         self.feedback.append(
                             f"Notice: {last_cmd.as_written} caused no visible screen change. "
-                            "Do NOT assume it succeeded or blindly repeat the same click; check focus, menus, or try another target."
+                            f"Do NOT assume it succeeded or blindly repeat the same click; check focus, menus, or try another target.{extra}"
                         )
                     if limit > 0 and (self._stale_action_streak >= limit or self._same_spot_streak >= limit):
                         self._loop_guard_reason = (
@@ -1148,6 +1204,7 @@ class Brain:
                             "（已尝试自动换招仍无响应，可能按钮不可点或窗口未聚焦），已暂停防卡死，等你接手或换个指令再试。"
                         )
             self._last_mutating_cmd = None
+            self._last_mutating_before_frame = None
 
     async def _app_state(self, frame: Frame) -> str:
         """Element names and values for a step_done question, so a decider

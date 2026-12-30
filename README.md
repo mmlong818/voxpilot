@@ -4,7 +4,7 @@
 
 **An open-source alternative to OpenAI Skydive for Windows (and macOS).**
 
-Talk or type naturally — VoxPilot sees your screen, opens apps, clicks, types, and yields control the instant you touch your mouse or keyboard.
+Click the floating microphone orb and speak naturally — VoxPilot sees your screen, opens local apps, clicks, double-clicks, scrolls, runs multi-step workflows, verifies results on screen, and yields control the instant you touch your mouse or keyboard.
 
 <p>
   <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
@@ -38,42 +38,43 @@ Full upstream copyright notices and MIT license terms are preserved in [LICENSE]
 
 While upstream `freefall` focuses primarily on macOS CLI/Swift workflows, **VoxPilot** extends it into an out-of-the-box Windows desktop alternative to OpenAI Skydive:
 
-1. **Full Windows Adaptation & All-in-One Installer (~23 MB)**
-   - Complete Windows desktop stack: PerMonitorV2 multi-display DPI mapping, Win32 `SendInput` with `OUR_TAG` self-event tagging, read-only `WH_KEYBOARD_LL` / `WH_MOUSE_LL` takeover & double-`Esc` emergency-stop hooks, Windows UI Automation (`IUIAutomation`), and a native Rust worker (`clients/windows/`).
-   - Packaged with **Tauri v2 + `--onedir` standalone Brain** into a single `.exe` / `.msi` installer — **no Python, no pip, and no terminal commands required** for end users.
-2. **Skydive-Style Floating Pill, Built-in Usage Guide (`?`) & 4-Tab Decluttered Settings**
-   - Minimal top-center translucent floating pill (`Ctrl + Space`), live voice waveform, seamless voice/text switch (`Ctrl + D`), customizable reply bubbles, a **3-step first-run setup wizard** (ending with a 1-click **Live Calculator Calculation Test** to verify your API key, screen vision, and Win32 input end-to-end), and a click-through transparent overlay with `ttl_ms` auto-expiration so screen markers never linger.
-   - Dedicated **`?`** button right on the floating pill opens a built-in **Usage Guide** (shortcuts, 1-click try-it examples, and 1-click switching across **Drive / Guide / Background** modes). Settings are organized into 4 plain tabs (**Usage Guide · Common Settings · Model & Update · Activity**) with low-frequency/developer knobs neatly folded inside a collapsed **Advanced & Developer Options** drawer.
-3. **Windows UIA Element Tree, Cursor "Point & Speak" & Background UIA Execution**
-   - Scans the foreground Windows window into numbered `#1 #2` UI Automation controls (automatically excluding password values) and injects live cursor hover hints (**"Point & Speak"** — hover over any button or paragraph and say *"click here"* or *"explain this"*).
-   - **Three Execution Modes**: **Drive** (default hands-free control), **Guide** (draws on-screen circles/hints step-by-step without ever moving your mouse), and **Background** (executes Windows UIA `Invoke` / `Value` actions without hijacking your physical mouse).
-4. **Built-in Soft-Sandbox, NOCA Scope Controls, Local Privacy Auto-Mask & Red-Box Confirm Preview**
-   - **App Cage (Single-App Lock)**: Lock VoxPilot strictly to one app (Edge, Chrome, Notepad, Calculator, or any custom app name). An amber `🔒 <App> ×` badge stays visible on the floating pill; the instant focus leaves that window—or the AI tries to open another app—VoxPilot blocks clicks, typing, and shortcuts before any event is injected.
-   - **Isolated Clean Browser Profile**: Launch Microsoft Edge or Google Chrome with an isolated `--user-data-dir` (`%LOCALAPPDATA%\VoxPilot\CleanBrowserProfile`) containing **zero personal cookies, saved passwords, bookmarks, or autofill**, auto-caged to that browser—one click in Settings (`Launch & Lock` / `Wipe Profile`) or by voice (`"open clean browser"` / `"打开干净浏览器"`).
-   - **NVIDIA NOCA-Inspired Scope Controls**: (a) **Observation-Bound Preflight** verifies live foreground window identity & geometry right before injecting clicks/keys so sudden popups never cause misclicks; (b) **Exact-Call Approval Lock** binds human confirmations to the observed window & visual patch and automatically invalidates approval if the screen shifts while waiting; (c) **Irreversible In-Flight Reconciliation & Completion Evidence Receipt** prevents blind replays of failed/uncertain sends or deletes and emits an auditable verification receipt on completion.
-   - **Local Privacy Auto-Mask & Red-Box Confirm Preview**: Automatically blacks out Windows password input fields (`IsPassword == True`) and user-listed privacy app windows locally **before JPEG encoding**, and highlights exact target coordinates with a pulsing red box on screen whenever `SafetyGate` pauses for high-risk confirmation.
-5. **Persistent Computer Atlas, Watch-Me-Do Demo Recording & Per-App Experience Memory**
-   - **Computer Environment Atlas (`env-atlas.json`) + Local App Mirror (`app-catalog.json`)**: Indexes installed Windows apps, drives/volumes, and key user directories (Desktop, Documents, Downloads, data drives) on first launch, persists locally for <2ms startup load, auto-refreshes when stale, and refreshes on demand via Settings (`Refresh PC Map`) or voice (`"refresh memory"` / `"刷新电脑记忆"`) — skipping `.ssh`/`.git`/`AppData`/`node_modules` and never reading file contents.
-   - **Watch-Me-Do ("我做一遍你看") Demonstration Recording (`recorder.py`)**: Click **Watch-Me-Do** (or say `"开始示范"`) and perform any workflow yourself; VoxPilot passively records clicks, double-clicks, scrolls, shortcuts, and UIA control labels (never plain typed text or passwords) and automatically turns your demonstration into both **Per-App Experience Memory** and a **0ms / \$0 Local Routine**.
-   - **Per-App Skill & Experience Memory (`app-memory.json`)**: Every app VoxPilot encounters builds a persistent, self-healing skill profile (discovered UI controls, proven tactics, and failed/stale-screen pitfalls) recalled automatically on the next session (with typed text redacted to `<text>` and passwords excluded).
-   - **OpenAI `gpt-live-1.2` Full-Duplex Voice + Smart VAD & Idle Cost Guard**: Supports OpenAI's new `v1/live/sessions` (`gpt-live-1.2`) full-duplex voice architecture with Responses delegation (`gpt-6.1-terra`), automatic graceful fallback to `gpt-realtime-2.1`, adaptive noise-floor VAD, and a 5-minute idle auto-pause guard to protect your API credits.
-6. **Crisp Native-DPI Vision Inspect, Local Scheduled Tasks, Clean Browser CDP & Safe File Tools**
-   - **Crisp Full-Screen + Native-DPI Lossless PNG `inspect` (`grab_region` + `inspect`)**: Full-screen capture defaults to `1600px` with `LANCZOS` resampling and `4:4:4` full-chroma JPEG (`quality=84`); whenever small numbers (balances, quotas, dense tables) need reading, `inspect` grabs **true 1:1 native physical monitor pixels directly from the display** (with `240×140` anti-clipping margin and local password/app masking preserved), encodes as **lossless PNG**, and sends to OpenAI with `detail: "high"`.
-   - **Built-in Local Scheduled / Recurring Tasks (`scheduler.py`)**: Create `daily`, `interval`, `weekly`, or `once` local tasks right in **Common Settings → Scheduled Tasks** (with enable/pause toggle, instant test-run, and persistence in `schedules.json`) — runs automatically while VoxPilot is in the tray, still protected by `SafetyGate`, App Cage, and `Esc × 2`.
-   - **Clean Browser Live DOM Bridge (`browser_cdp.py`)**: Launches the isolated Clean Browser Profile with loopback-only `--remote-debugging-port=9222` so Planner & Live sessions directly read active webpage text and interactive DOM buttons (excluding password fields) without slow visual scrolling.
-   - **Safe Local File & Document Assistant (`file_tools.py`)**: Pure-stdlib local file search, read-only document excerpting (`.txt`, `.md`, `.csv`, `.docx`, `.xlsx`, `.pdf`), and non-destructive gated folder organizing (`"按类型/月份整理下载或桌面文件夹"` with collision auto-rename and mandatory confirmation card).
-   - **Live Multi-Step Progress Pill & Auto Self-Recovery**: Displays real-time step progress below the floating pill; if 2 consecutive actions produce no visible reaction, automatically switches strategy (pixel click → UIA `#N` control / keyboard shortcut / scroll) before pausing.
-7. **Deep Optimization for Official OpenAI GPT (`GPT-6.1 Terra` + `GPT-Realtime-2.1`)**
-   - Pooled HTTP/TLS keepalive & connection warmup for `OpenAIResponses`, configurable `reasoning.effort` speed mode, live audio+video screen control with mid-call typed steering, and 64-bit safe Windows UAC elevated-window detection.
-8. **Hardened Safety Gate, Reliability & 12-Hour Upstream Security Watchdog**
-   - **Multi-Layer Safety Gate**: Blocks dangerous Unix/Windows commands (interpreter fetches, `cmd.exe` caret obfuscation, encoded PowerShell `-enc`, `Start-Process`, Defender tampering, `iex`/`%COMSPEC%`), Lock/Log-out/Force-Quit/Ctrl+Alt+Del chords, typing while `Ctrl`/`Cmd` is held, and oversized/queued-after-deny Live batches; enforces provider egress allowlists, bidirectional HMAC `owner_token` verification, interruptible per-character Windows typing, and a 450ms anti-typeahead guard on confirmation cards.
-   - **Windows Capture Shield (`WDA_EXCLUDEFROMCAPTURE`)**: Hides VoxPilot's floating pill and overlay from AI screenshots by default while keeping them visible to you (toggleable in Advanced Settings for remote desktop).
-   - **Repeat-Click / Stale-Screen Loop Guard**: Automatically pauses after 3 consecutive unchanged actions instead of burning API credits.
-   - **Diagnostic Run Journal & Automated Security Watchdog**: Inspect timestamped steps by All / Actions / Errors, copy diagnostic logs in one click, and track upstream security patches automatically every 12 hours via GitHub Actions.
-   - **0ms Bilingual Instant Commands**: Local zero-model shortcuts for scrolling, browser tabs, copy/paste, undo, zoom, and launching apps.
-9. **File-Level Incremental Delta Auto-Updater & Cross-Platform Web/PWA Pairing**
-   - Automated GitHub Actions release pipeline generates `update-manifest.json` and `VoxPilot_delta_from_<old>_to_<new>.zip`; the desktop app verifies per-file SHA-256 digests with Zip-Slip guards and patches in-place in 1–2 seconds (with automatic full-installer fallback).
-   - React + TypeScript frontend (`ui/`) shared across Tauri desktop, web browsers, and mobile PWAs using `Sec-WebSocket-Protocol` token authentication.
+1. **Ultra-Minimal Floating Microphone Orb & OS-Level Mouse Click-Through**
+   - A single sculpted glassmorphic floating microphone orb stays unobtrusively at the top of your screen with clear visual states (idle ready orb, cyan breathing live-seeing waveform, indigo working spinner) — no cluttered toolbar buttons.
+   - **True Win32 Mouse Click-Through (`WS_EX_TRANSPARENT`)**: Transparent margins around the orb, the translucent reply text box (configurable **30%–100%** opacity, color style & font size), and progress banners are **100% mouse click-through** so they never block browser tabs or desktop windows.
+   - **Flicker-Free AI Click Pass-Through & Topmost Watchdog**: During AI clicks near the top-center of the screen (such as webpage Download buttons), Win32 transparently passes clicks straight through the compact dock without hiding the orb; a physical-pixel mixed-DPI positioning engine and topmost watchdog keep the orb visible and clickable even across mixed-DPI dual monitors or `Win+D`.
+   - Right-click the top microphone orb or the Windows system tray icon anytime to open **Settings**, switch dock position, or toggle voice.
+
+2. **Streamlined 3-Tab Zero-Dropdown Settings**
+   - Organized into 3 clear tiers — **Common Settings · Model & Updates · Advanced & Support** — with **zero hidden `<select>` dropdowns** across Settings and Onboarding; every option uses visible A/B choice cards or horizontal segmented pills.
+   - **Prominent Local Machine Assets & Recent Changes** card at the top of Common Settings showing indexed apps, monitor topology/DPI, drives, fallback bookmarks, and recently added/removed apps or display changes.
+   - **Enforced Safety & Privacy Shield**: High-risk red-box confirmation and local password-field masking are locked **always ON** (non-disableable); optional/advanced tools (Operating Habits & Speed, Routines & Scheduled Tasks, Learned Memory, Voice Engine Fine-Tuning, App Cage, Clean Browser, Recordings & Scratchpad, Developer Tools) stay neatly folded in collapsed drawers.
+   - Compact **Quick-Reference** block and 2-button redacted **Diagnostics Logs** (**Export** `.txt` + clipboard / **Clear**).
+
+3. **Native OpenAI `computer` Tool (`GPT-6.1 Terra`) + Codex-Style Two-Layer Voice & Live `Steer`**
+   - **Two-Layer Voice Architecture**: Full-duplex realtime voice (`gpt-live-1.2` / `gpt-realtime-2.1` over WebSocket or WebRTC with Simplified Chinese STT locking, prompt-echo filtering, and serialized response guards) executes fast single-step visible actions directly while delegating multi-step desktop workflows to **`GPT-6.1 Terra`** via OpenAI's official Responses API **native `computer` tool** (with in-band `computer_call_output` screenshot continuation and automatic fallback).
+   - **Live Mid-Task `Steer`**: Speak or refine requirements while a delegated task is already running — VoxPilot injects live steering feedback and adapts on the latest screenshot without stopping.
+   - **Full Windows Desktop Primitives**: Supports `click`, `double`, `right_click`, `hover`, `drag`, `scroll`, `press win+d`, blank-area grounding for right-click cascading menus (`Win+D` → right-click blank desktop → hover `New` → `Text Document`), and strict **Scroll** (mouse wheel) vs **Page Turn** (`PageDown` / `PageUp`) separation.
+
+4. **Smart Single-Click vs. Double-Click Judgment & Post-Action Visual Verification**
+   - Distinguishes explicit **single-click** controls (`▶ Play`, `Play All`, `Download`, toolbar buttons, links, tabs, menus) from **double-click** targets (song/track rows inside music players like NetEase Cloud Music / QQ Music / Spotify, Desktop icons, and File Explorer files/folders).
+   - **Visual Outcome Verification Loop**: After executing clicks/actions in both Live Voice (WS/WebRTC) and the multi-step planner, VoxPilot compares before/after screenshots to detect `verified_changed`, `selected_only` (row highlighted without starting playback or opening), or `no_change`, pushes the fresh post-action frame before speaking, guides immediate **double-click** retry when a single click only selected a row, and records verified tactics in System 2 Memory.
+
+5. **Two-System Persistent Local Memory & Watch-Me-Do Routines**
+   - **System 1 — Machine Environment Atlas (`env-atlas.json` + `app-catalog.json`)**: Indexes installed Windows apps (with fuzzy & Chinese numeral matching), monitor count/resolution/DPI, drives, key user directories, and fallback browser bookmarks; auto-refreshes every 3.5 hours when idle (strictly skipping `.ssh`/`.git`/`AppData`/`node_modules` and never reading file contents).
+   - **System 2 — User Habits & Learned App Experience (`app-memory.json`)**: Automatically remembers frequently used apps, spoken aliases, Watch-Me-Do (`我做一遍你看`) demonstrations, 0ms / \$0 local routines, and per-app UI tactics & pitfalls (all typed text redacted to `<text>`; passwords excluded).
+   - **App-List-First Launch & Verified Windows App Closing**: Always checks local installed apps before opening your single default browser; closes stubborn Electron/CEF apps reliably via `WM_CLOSE` → visibility verification → `SC_CLOSE` / clean `taskkill` escalation, plus background tray `quit`.
+
+6. **Multi-Monitor, 4K / Ultrawide Adaptive Vision & Precision Inspect**
+   - Automatically classifies `16:9`, `16:10`, `3:2`, `4:3`, `21:9` ultrawide, `32:9` super-ultrawide, portrait, and 4K displays (`detail: "original"` on OpenAI `gpt-6*`), follows the active monitor automatically, supports voice switching (`切到副屏` / `切回主屏` / `自动跟随屏幕`), and corrects mixed-DPI cross-monitor cursor snap.
+   - **Native-DPI Lossless PNG `inspect`**: Grabs true 1:1 physical display pixels with local password masking whenever reading small balances, quotas, or dense tables.
+
+7. **Always-On Safety & Privacy Shield, NOCA Controls & Optional Soft-Sandbox**
+   - **Enforced Protections**: Local password-field black-out (`IsPassword == True`) before JPEG encoding, pulsing red-box confirmation preview (450ms anti-typeahead guard, `Tab` approve / `Esc` cancel), Windows Capture Shield (`WDA_EXCLUDEFROMCAPTURE`), NOCA-inspired observation-bound preflight / exact-call approval lock / irreversible in-flight reconciliation, `Esc × 2` instant emergency stop, and instant user mouse/keyboard takeover (**User Always Wins**).
+   - **Optional Advanced Isolation**: Single-App Cage (`🔒 <App> ×`), isolated Clean Browser Profile (`%LOCALAPPDATA%\VoxPilot\CleanBrowserProfile`) with loopback-only CDP DOM bridge (`127.0.0.1:9222`), local Scheduled Tasks (`scheduler.py`), safe gated file tools (`file_tools.py`), and 64-bit UAC elevated-window detection & one-click admin relaunch.
+
+8. **All-in-One Windows Installer (~23 MB), Incremental Delta Auto-Updater & 12-Hour Security Watchdog**
+   - Packaged with **Tauri v2 + `--onedir` standalone Brain + native Windows Rust worker (`clients/windows/`)** — **no Python, no pip, and no terminal required** for end users.
+   - File-level SHA-256 verified incremental delta patches (`VoxPilot_delta_from_<old>_to_<new>.zip`) apply in seconds with automatic full-installer fallback; GitHub Actions monitors upstream `walidboulanouar/freefall` security commits every 12 hours; shared React + TypeScript UI (`ui/`) also supports remote LAN / Mobile PWA pairing via `Sec-WebSocket-Protocol`.
 
 ---
 
@@ -85,17 +86,17 @@ While upstream `freefall` focuses primarily on macOS CLI/Swift workflows, **VoxP
 2. Double-click to install.
 3. Complete the **3-step onboarding wizard**:
    - Paste your **official OpenAI API Key** (stored encrypted in Windows Credential Manager; never written to plaintext logs).
-   - Allow microphone access (optional — you can also type anytime).
-   - Click **"Open Calculator & Calculate"** in Step 3 (`123 × 456`) to verify end-to-end vision & desktop control immediately.
-4. Click **`?`** on the floating pill anytime to open the built-in **Usage Guide** and try interactive examples; click **`⚙`** for settings and 1-click incremental updates.
+   - Allow microphone access.
+   - Click **"Open Calculator & Calculate"** in Step 3 (`123 × 456`) to verify end-to-end vision and Win32 control immediately.
+4. Click the top floating microphone orb to talk; right-click the orb or bottom-right tray icon to open **Settings** and one-click incremental updates.
 
-| Shortcut / Button | Action |
+| Shortcut / Action | Function |
 | :--- | :--- |
-| `Ctrl + Space` | Show / hide top floating dock |
-| `Ctrl + D` | Switch between voice and text input |
+| Click top microphone orb / `Alt + Space` | Start / stop voice screen control |
+| `Ctrl + Space` | Show / hide top floating microphone orb |
 | `Esc` × 2 (within 1s) | Instant emergency stop & release all held keys |
 | Move mouse / type | Immediate manual takeover (User Always Wins) |
-| `?` / `⚙` on pill | Open built-in Usage Guide / Settings & 1-click Updates |
+| Right-click orb or system tray icon | Open Settings, change dock snap, or check updates |
 
 ---
 
@@ -189,7 +190,7 @@ Open the generated pairing link on your phone or another browser (token is passe
 
 - **Zero Telemetry**: No analytics SDK, no tracking, no background reporting.
 - **OS Credential Vault**: API keys are encrypted via Windows Credential Manager and never written to plaintext logs.
-- **No Password Exfiltration**: UI Automation (`UIA`) / Accessibility (`AX`) skips password fields.
+- **No Password Exfiltration**: Local password masking and UIA/AX filtering exclude password fields before any screenshot or text leaves your PC.
 - **Cryptographic Update Verification**: Full installers and delta packages are SHA-256 verified before applying.
 
 See [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [CHANGELOG.md](CHANGELOG.md).
